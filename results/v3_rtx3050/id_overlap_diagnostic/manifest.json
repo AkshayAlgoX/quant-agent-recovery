@@ -1,0 +1,98 @@
+{
+  "config": {
+    "task_seed": 20261223,
+    "tasks_sha256": "b3908da3f4a0f7e32f9119ac423403cb7092bd30cb72725254e39b0a9b74300e",
+    "plan": {
+      "qwen2.5-3b": [
+        "D"
+      ],
+      "gemma-3-4b": [
+        "B",
+        "D"
+      ]
+    },
+    "client": {
+      "temperature": 0,
+      "seed": 42,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "max_tokens": 1024
+    },
+    "arms": {
+      "B": {
+        "grammar_enabled": false,
+        "max_steps": 8,
+        "max_retries": 3,
+        "reject_duplicate_keys": false,
+        "parser_mode": "fence_tolerant"
+      },
+      "D": {
+        "grammar_enabled": true,
+        "max_steps": 8,
+        "max_retries": 3,
+        "reject_duplicate_keys": false,
+        "parser_mode": "strict"
+      }
+    },
+    "source_sha256": {
+      "run_v3_id_overlap.py": "76315a93c3a0d42ea27453c3b9c192bb07f752058440d0641c6a5b263e90d9d0",
+      "generate_id_overlap_diagnostic.py": "17b34e9ce6b45705788134c647ad611976be286d9c3cc0b934903898bbffdd81",
+      "parsers.py": "32de41ce483f3f17b2445e4939b75058bc18bbf531a8bc54e5c3d26244032afe",
+      "run_matrix.py": "4cd471e8f11e0f69778e88f89615344c2154a85eb5c30700005e20ce806988fd",
+      "llm_client.py": "f5ad157726858cb649c5b076d8f20dd3e55bee759d469f406278486b4df246f4",
+      "fault_injector.py": "eb28fa500fcd69cde690d388d9f5ecf9e28b81ef8b6a5a89cb79b1ea7c41b1e8",
+      "tools.py": "0fc1f436f2b831b41a05f5300a4cdddc2e8088f3ccd42291d4df3a2dfe1d9127",
+      "run_v3_parsers_batch.py": "9b042183228ff995b7879bf9a68d660560effcb4a1cdf8a761d96f1bbb046ea2"
+    }
+  },
+  "models": {
+    "qwen2.5-3b": {
+      "model": "qwen2.5-3b",
+      "quant": "Q8_0",
+      "device": "rtx3050",
+      "backend": "cuda",
+      "gguf_sha256": "12491ec9f03aab7f0b96cdb7742695e6583d17ee129de48332d04b9cf6acd960",
+      "llama_server_version": "1.2.0-dev (build 13581, commit 50283ac0e)",
+      "server_argv": [
+        "C:\\Users\\raksh\\tools\\llama.cpp\\llama-server.EXE",
+        "-m",
+        "C:\\Users\\raksh\\agy-profiles\\profile-A\\.cache\\huggingface\\hub\\models--bartowski--Qwen2.5-3B-Instruct-GGUF\\snapshots\\f302c64a2269a69fb27b2f9473b362f5bb8e78d8\\Qwen2.5-3B-Instruct-Q8_0.gguf",
+        "-ngl",
+        "99",
+        "-fa",
+        "on",
+        "--no-mmproj",
+        "--port",
+        "8080"
+      ]
+    },
+    "gemma-3-4b": {
+      "model": "gemma-3-4b",
+      "quant": "Q8_0",
+      "device": "rtx3050",
+      "backend": "cuda",
+      "gguf_sha256": "0bce184b82f70ef6f1fb12c8d4984844baaa0bad0f4aae7150e443f803c4f509",
+      "llama_server_version": "1.2.0-dev (build 13581, commit 50283ac0e)",
+      "server_argv": [
+        "C:\\Users\\raksh\\tools\\llama.cpp\\llama-server.EXE",
+        "-m",
+        "C:\\Users\\raksh\\agy-profiles\\profile-A\\.cache\\huggingface\\hub\\models--bartowski--google_gemma-3-4b-it-GGUF\\snapshots\\71506238f970075ca85125cd749c28b1b0eee84e\\google_gemma-3-4b-it-Q8_0.gguf",
+        "-ngl",
+        "99",
+        "-fa",
+        "on",
+        "--no-mmproj",
+        "--port",
+        "8080"
+      ]
+    }
+  },
+  "started": "2026-12-22T10:21:53.969785+00:00",
+  "argv": [
+    "runner/run_v3_id_overlap.py"
+  ],
+  "git_commit": "d05e6f0d801ba8166a4e1fa4dddf42362b0644a4",
+  "finished": "2026-12-22T10:37:33.943923+00:00",
+  "valid_runs": 120
+}

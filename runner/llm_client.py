@@ -168,6 +168,7 @@ class ParsedAgentStep:
     retryable: bool | None = None
     rationale: str | None = None
     raw_parsed: dict[str, Any] | None = None
+    has_duplicate_keys: bool = False
 
 
 def normalize_chat_completions_url(url: str) -> str:
@@ -496,13 +497,22 @@ def parse_agent_step(response: LLMResponse, *, strict_envelope: bool) -> ParsedA
                 envelope_valid=False,
                 error="Empty response content; expected agent_step JSON object.",
             )
+        has_duplicates = False
+
+        def track_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            nonlocal has_duplicates
+            obj = dict(pairs)  # Preserve v2 last-key-wins semantics, including nested objects.
+            has_duplicates |= len(obj) != len(pairs)
+            return obj
+
         try:
-            obj = json.loads(raw)
+            obj = json.loads(raw, object_pairs_hook=track_keys)
         except json.JSONDecodeError as exc:
             return ParsedAgentStep(
                 parse_valid=False,
                 envelope_valid=False,
                 error=f"Response is not valid strict JSON: {exc}",
+                has_duplicate_keys=has_duplicates,
             )
         valid, err = validate_structured_envelope(obj)
         if not valid:
@@ -511,6 +521,7 @@ def parse_agent_step(response: LLMResponse, *, strict_envelope: bool) -> ParsedA
                 envelope_valid=False,
                 error=err,
                 raw_parsed=obj if isinstance(obj, dict) else None,
+                has_duplicate_keys=has_duplicates,
             )
         return ParsedAgentStep(
             parse_valid=True,
@@ -524,6 +535,7 @@ def parse_agent_step(response: LLMResponse, *, strict_envelope: bool) -> ParsedA
             retryable=obj["retryable"],
             rationale=obj["rationale"],
             raw_parsed=obj,
+            has_duplicate_keys=has_duplicates,
         )
 
     if response.tool_calls:

@@ -47,8 +47,8 @@ from runner.llm_client import (
     DEFAULT_TIMEOUT_S,
     LlamaClient,
     LlamaServerError,
-    parse_agent_step,
 )
+from runner.parsers import PARSER_MODES, parse_agent_step
 from schema.contracts import FaultType, PolicyType, RunLog, TaskSpec, ToolResult
 
 DEFAULT_MAX_STEPS = 8
@@ -405,6 +405,8 @@ def run_single_task(
     device: str,
     policy: PolicyType,
     grammar_enabled: bool,
+    parser_mode: str = "strict",
+    reject_duplicate_keys: bool = False,
     max_steps: int = DEFAULT_MAX_STEPS,
     max_retries: int = DEFAULT_MAX_RETRIES,
     evaluator: Callable[..., Any] | None = None,
@@ -413,6 +415,7 @@ def run_single_task(
     backend: str | None = None,
 ) -> RunLog:
     """Execute one TaskSpec under identical parser/prompt/budget settings across grammar on/off."""
+    _validate_parser_mode(parser_mode, policy)
     if max_steps < 1:
         raise ValueError(f"max_steps must be >= 1, got {max_steps}.")
     if max_retries < 0:
@@ -475,8 +478,8 @@ def run_single_task(
         total_prompt_tokens += response.prompt_tokens
         total_completion_tokens += response.completion_tokens
 
-        # Identical strict 7-field JSON parser across grammar=on and grammar=off.
-        parsed = parse_agent_step(response, strict_envelope=strict_envelope)
+        parsed = parse_agent_step(response, strict_envelope=strict_envelope, parser_mode=parser_mode,
+                                  reject_duplicate_keys=reject_duplicate_keys)
         raw_transcript.append(
             {
                 "step": step,
@@ -485,7 +488,9 @@ def run_single_task(
                 "tool_calls": response.tool_calls,
                 "finish_reason": response.finish_reason,
                 "response_format_enabled": effective_grammar,
+                **({"parser_mode": parser_mode} if parser_mode != "strict" else {}),
                 "parse_valid": parsed.parse_valid,
+                "has_duplicate_keys": parsed.has_duplicate_keys,
                 "envelope_valid": parsed.envelope_valid,
                 "parse_error": parsed.error,
                 "parsed_action": parsed.action,
@@ -841,6 +846,13 @@ def _validate_path_segment(value: str, flag_name: str) -> str:
     return cleaned
 
 
+def _validate_parser_mode(parser_mode: str, policy: PolicyType) -> None:
+    if parser_mode not in PARSER_MODES:
+        raise ValueError(f"Unknown parser mode: {parser_mode}")
+    if parser_mode != "strict" and policy != PolicyType.structured_envelope:
+        raise ValueError("Parser ablations require structured_envelope")
+
+
 def build_output_path(
     output_dir: Path,
     device: str,
@@ -850,11 +862,15 @@ def build_output_path(
     no_grammar: bool = False,
     *,
     flat_output: bool = False,
+    parser_mode: str = "strict",
 ) -> Path:
-    """Return <output_dir>[/<device>]/<model>_<quant>_<policy>[_nogrammar].jsonl."""
+    """Keep strict filenames stable and isolate parser ablation outputs."""
+    _validate_parser_mode(parser_mode, policy)
     safe_model = _validate_path_segment(model, "--model")
     safe_quant = _validate_path_segment(quant, "--quant")
     suffix = "_nogrammar" if no_grammar else ""
+    if parser_mode != "strict":
+        suffix += f"_{parser_mode}"
     filename = f"{safe_model}_{safe_quant}_{policy.value}{suffix}.jsonl"
     if flat_output:
         return output_dir / filename
@@ -869,6 +885,7 @@ def run_matrix(
     quant: str,
     policy: PolicyType,
     no_grammar: bool = False,
+    parser_mode: str = "strict",
     limit: int | None = None,
     base_url: str = DEFAULT_CHAT_COMPLETIONS_URL,
     tasks_file: Path | None = None,
@@ -895,6 +912,7 @@ def run_matrix(
         policy,
         no_grammar=no_grammar,
         flat_output=flat_output,
+        parser_mode=parser_mode,
     )
     if limit is not None and limit < 1:
         raise ValueError(f"--limit must be >= 1, got {limit}.")
@@ -942,6 +960,7 @@ def run_matrix(
                 device=device,
                 policy=policy,
                 grammar_enabled=grammar_enabled,
+                parser_mode=parser_mode,
                 max_steps=max_steps,
                 max_retries=max_retries,
                 evaluator=resolved_evaluator,
@@ -969,6 +988,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=[p.value for p in PolicyType],
         help="Recovery policy mode.",
     )
+    parser.add_argument("--parser-mode", choices=PARSER_MODES, default="strict")
     parser.add_argument(
         "--no-grammar",
         action="store_true",
@@ -1047,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
         quant=args.quant,
         policy=policy,
         no_grammar=args.no_grammar,
+        parser_mode=args.parser_mode,
         limit=args.limit,
         base_url=args.base_url,
         tasks_file=args.tasks_file,

@@ -1,0 +1,5 @@
+model,quant,contrast,endpoint,n_pairs,left_only,right_only,accuracy_difference,ci_low,ci_high,bootstrap_resamples,seed,test,p_exact,holm_family_size,p_holm
+qwen2.5-3b,Q8_0,B-A,accuracy,50,0,1,-0.02,-0.06,0.0,10000,42,exact_two_sided_mcnemar,1.0,4,1.0
+qwen2.5-3b,Q8_0,D-B,accuracy,50,15,0,0.3,0.18,0.44,10000,42,exact_two_sided_mcnemar,6.103515625e-05,4,0.000244140625
+gemma-3-4b,Q8_0,B-A,accuracy,50,9,0,0.18,0.08,0.3,10000,42,exact_two_sided_mcnemar,0.00390625,4,0.01171875
+gemma-3-4b,Q8_0,D-B,accuracy,50,4,0,0.08,0.02,0.16,10000,42,exact_two_sided_mcnemar,0.125,4,0.25

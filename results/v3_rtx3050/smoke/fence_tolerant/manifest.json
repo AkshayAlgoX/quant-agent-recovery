@@ -1,0 +1,82 @@
+{
+  "config": {
+    "parser_mode": "fence_tolerant",
+    "client": {
+      "temperature": 0,
+      "seed": 42,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "max_tokens": 1024
+    },
+    "run": {
+      "grammar_enabled": false,
+      "max_steps": 8,
+      "max_retries": 3,
+      "reject_duplicate_keys": false
+    },
+    "server": "1.2.0-dev (build 13581, commit 50283ac0e)",
+    "server_flags": [
+      "-ngl",
+      "99",
+      "-fa",
+      "on",
+      "--no-mmproj",
+      "--port",
+      "8080"
+    ],
+    "task_sha256": "88f169c45bb9ba63bab59f88b2cade7c0a87a00c95d40e421d433d62f2722ead",
+    "source_sha256": {
+      "runner/llm_client.py": "f5ad157726858cb649c5b076d8f20dd3e55bee759d469f406278486b4df246f4",
+      "runner/parsers.py": "32de41ce483f3f17b2445e4939b75058bc18bbf531a8bc54e5c3d26244032afe",
+      "runner/run_matrix.py": "4cd471e8f11e0f69778e88f89615344c2154a85eb5c30700005e20ce806988fd",
+      "runner/run_v3_parsers_batch.py": "994a5a8088ba73722e694ce8b1322de20e16066dde0f4a7fc207e5ba77a440ac",
+      "env/fault_injector.py": "eb28fa500fcd69cde690d388d9f5ecf9e28b81ef8b6a5a89cb79b1ea7c41b1e8",
+      "env/tools.py": "0fc1f436f2b831b41a05f5300a4cdddc2e8088f3ccd42291d4df3a2dfe1d9127",
+      "schema/contracts.py": "a146ccb1b6814f96b50e4e719ee9b00e86a5db1eb841cf7ce41f2cd5f22b4fc5"
+    }
+  },
+  "invocations": [
+    {
+      "started": "2026-12-22T07:26:42.120555+00:00",
+      "argv": [
+        "runner/run_v3_parsers_batch.py",
+        "--parser-mode",
+        "fence_tolerant",
+        "--models",
+        "gemma-3-4b",
+        "--quants",
+        "Q4_0",
+        "--limit",
+        "2",
+        "--smoke-test"
+      ],
+      "git_commit": "d05e6f0d801ba8166a4e1fa4dddf42362b0644a4",
+      "python": "C:\\Users\\raksh\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "finished": "2026-12-22T07:27:04.421137+00:00",
+      "valid_runs": 2
+    }
+  ],
+  "cells": {
+    "gemma-3-4b_Q4_0_structured_envelope_nogrammar.jsonl": {
+      "model": "gemma-3-4b",
+      "quant": "Q4_0",
+      "device": "rtx3050",
+      "backend": "cuda",
+      "gguf_sha256": "824eac1a66f41074afa1e4dc8834216505c32175878b44a929c50c1baf05720e",
+      "llama_server_version": "1.2.0-dev (build 13581, commit 50283ac0e)",
+      "server_argv": [
+        "C:\\Users\\raksh\\tools\\llama.cpp\\llama-server.EXE",
+        "-m",
+        "C:\\Users\\raksh\\agy-profiles\\profile-A\\.cache\\huggingface\\hub\\models--bartowski--google_gemma-3-4b-it-GGUF\\snapshots\\71506238f970075ca85125cd749c28b1b0eee84e\\google_gemma-3-4b-it-Q4_0.gguf",
+        "-ngl",
+        "99",
+        "-fa",
+        "on",
+        "--no-mmproj",
+        "--port",
+        "8080"
+      ]
+    }
+  }
+}

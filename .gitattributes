@@ -1,0 +1,20 @@
+# Keep the bytes used by the run manifests and BFCL subset hashes on checkout.
+*.py text eol=lf
+*.jsonl text eol=lf
+**/manifest.json text eol=lf
+external/bfcl_manifest.json text eol=lf
+external/BFCL_LICENSE.txt text eol=lf
+
+# Preserve each ZIP member exactly, including the mixed endings in main.tex.
+paper/main.tex -text diff whitespace=cr-at-eol
+paper/main_v2_archive.tex text eol=lf
+paper/references.bib text eol=lf
+paper/generated/*.tex text eol=lf
+*.pdf binary
+*.zip binary
+
+# Retain the original v3 exports, including the CSV and audit line endings.
+eval/v3_*.csv -text diff whitespace=cr-at-eol
+eval/human_audit_*.csv -text diff whitespace=cr-at-eol
+eval/human_audit_report.json -text diff whitespace=cr-at-eol
+external/bfcl_v3_*.csv -text diff whitespace=cr-at-eol

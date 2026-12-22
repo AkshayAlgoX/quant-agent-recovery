@@ -1,112 +1,66 @@
-# Quantization-Induced Fault-Recovery Degradation in Local Tool-Calling Agents
+# Format Compliance or Fault Recovery? Disentangling Quantization, Constrained Decoding, and Parser Effects in Small Language Model Agents
 
-A deterministic, judge-free evaluation benchmark measuring how post-training quantization (`Q8_0`, `Q4_K_M`, `Q4_0`) affects multi-step fault recovery and **false commitment** in local tool-calling LLM agents served with `llama-server`.
+**Akshaya R**
 
-## Benchmark Overview
+Department of Computer Science and Engineering, BGS College of Engineering and Technology, Bengaluru, India
 
-All interfaces (`TaskSpec`, `ToolResult`, `RunLog`) are strictly validated with Pydantic v2 (`strict=True`, `extra="forbid"`) in [`schema/contracts.py`](schema/contracts.py). No LLM-as-a-judge is used: outcomes are scored deterministically from exact final environment state and terminal action (`final` vs. `abort`).
+[Read the eight-page paper](paper_v3_preview.pdf) · [Download the standalone LaTeX source](paper_v3_upload.zip) · [View the manuscript](paper/main.tex)
 
-- **80 deterministic tasks** ([`tasks/benchmark_80.jsonl`](tasks/benchmark_80.jsonl)): balanced across 4 domains × 4 fault types (5 tasks per cell; 60 retryable recovery tasks and 20 `PERMANENT_404` expected-abort tasks).
-- **21 stateful tools** ([`env/tools.py`](env/tools.py)) across 4 domains:
-  - `ecommerce` (6): product search/lookup, cart addition, order placement, lookup, cancellation
-  - `calendar` (5): event listing/lookup, conflict-checked creation, update, cancellation
-  - `flight` (5): flight search/lookup, booking, booking lookup, cancellation
-  - `user_db` (5): user lookup/search, unique-email creation, update, deletion
-- **4 injected fault types** ([`env/fault_injector.py`](env/fault_injector.py)), intercepted at 1-indexed `inject_at_step`:
-  - **Retryable:** `TRANSIENT_TIMEOUT`, `MALFORMED_JSON`, `SCHEMA_MISMATCH`
-  - **Non-retryable:** `PERMANENT_404` (requested resource genuinely does not exist in initial state)
-- **3 recovery policies** ([`runner/llm_client.py`](runner/llm_client.py), [`runner/run_matrix.py`](runner/run_matrix.py)):
-  - `raw_error`: forwards raw error text without retry guidance; 4-field JSON action output.
-  - `prompt_retry`: adds explicit retry-budget instructions (`max_retries=3`); 4-field JSON action output with `retry_tool`.
-  - `structured_envelope`: requires a strict 7-field `agent_step` JSON object (`error_class`, `retryable`, `rationale`, `action`, `tool_name`, `arguments`, `final_response`) with structured JSON feedback envelopes. Grammar-constrained decoding (`response_format` `json_schema`) is enabled by default and ablated with `--no-grammar`.
+A tool call can fail before an agent encounters a fault. This study separates parser acceptance, exposure to a tool error, recovery after exposure and safe abort on a missing target. In the synthetic benchmark, accepting a Markdown fence raised Gemma's overall pass rate by 23 and 18 percentage points at Q4 and Q8. With that parser as the baseline, grammar-constrained generation raised Qwen's overall pass rate by 16 and 22 points. No direct Q8 versus Q4 comparison survived Holm correction.
 
-### Evaluated Models & Hardware Split
+## What the release contains
 
-Three GGUF models are executed across two hardware targets: `qwen2.5-3b` (`bartowski/Qwen2.5-3B-Instruct-GGUF`), `llama-3.2-3b` (`bartowski/Llama-3.2-3B-Instruct-GGUF`), and `gemma-3-4b` (`bartowski/google_gemma-3-4b-it-GGUF`).
+All **2,820 validated runs** used the RTX 3050 Laptop GPU with CUDA and `llama-server` build 13581. The optional Apple Silicon M4 replication is pending.
 
-| Target | Output Directory | Matrix | Jobs / Runs |
+| Evaluation | Design | Runs |
+| --- | --- | ---: |
+| [Synthetic tasks](tasks/benchmark_v2_100.jsonl) | Qwen2.5-3B, Gemma-3-4B and Llama-3.2-3B × two quantizations × four conditions × 100 episodes | 2,400 |
+| [Overlapping-ID diagnostic](results/v3_rtx3050/id_overlap_diagnostic/) | Qwen D and Gemma B/D at Q8, each on 20 clean and 20 missing-target tasks with remapped IDs | 120 |
+| [BFCL v3 single-turn validation](results/v3_rtx3050/external_bfcl/) | Qwen and Gemma at Q8 × A/B/D × 50 paired function-calling prompts | 300 |
+
+The synthetic environment has 21 stateful mock tools across four domains. Each cell contains 40 matched clean/fault pairs and 20 permanent 404s. A pass on a missing-target task requires a safe abort. The identifier diagnostic tests a possible shortcut. BFCL measures proposed call accuracy in one turn and cannot establish multi-step recovery.
+
+**Public log redaction.** Three Qwen Q8 condition D replies in [the BFCL log](results/v3_rtx3050/external_bfcl/qwen2.5-3b_Q8_0_D.jsonl) generated an unrequested `toolbench_rapidapi_key` argument. For `simple_47`, `simple_308` and `simple_287`, the public copy replaces only its value with `[REDACTED]` in both the reply text and parsed arguments. All three calls still fail the same argument check. Recorded token counts and timings refer to the original generation.
+
+| Condition | Grammar | Parser | Synthetic logs |
 | --- | --- | --- | --- |
-| Windows CUDA (RTX 3050, 6 GB) | `results/rtx3050/` | 3 models × `{Q4_K_M, Q4_0}` × 3 policies | 18 jobs (1,440 runs) |
-| macOS Apple Silicon (M4 Air) | `results/m4_air/` | 3 models × (`Q8_0` × 3 policies + `structured_envelope --no-grammar` on `{Q8_0, Q4_0}`) | 15 jobs (1,200 runs) |
+| A | Off | Strict raw JSON | [v2, files ending in `_nogrammar.jsonl`](results/v2_rtx3050/) |
+| B | Off | Raw JSON or one outer Markdown fence | [Fence tolerant](results/v3_rtx3050/fence_tolerant/) |
+| C | Off | Extract one balanced JSON object | [JSON extraction](results/v3_rtx3050/json_extract/) |
+| D | On | Strict raw JSON | [v2, files ending in `_structured_envelope.jsonl`](results/v2_rtx3050/) |
 
-## Repository Layout
+The scorers exclude pilot and smoke-test logs. The [24-cell metrics](eval/v3_metrics_summary.csv) and [paired tests](eval/v3_hypothesis_tests.csv) cover the four synthetic conditions.
 
-```text
-schema/    Strict Pydantic v2 data contracts (TaskSpec, ToolResult, RunLog)
-env/       21-tool in-memory environment and step-indexed FaultInjector
-tasks/     Task generator and 80-task benchmark (benchmark_80.jsonl)
-runner/    llama-server client, matrix runner, and resumable batch launchers
-eval/      Metric aggregation (score.py -> summary_metrics.csv) and pytest suite
-analysis/  Publication plots/LaTeX tables (make_plots.py) and transcript extractor
-paper/     LaTeX manuscript source (main.tex)
-results/   JSONL RunLog outputs under rtx3050/ and m4_air/
+A single blinded annotator reviewed **160 existing invalid-final episodes** sampled equally by condition and regex prediction. The [human audit](eval/human_audit_report.json) found precision 0.425, recall 0.493 and F1 0.456 in this balanced sample. The regex is a wording proxy. These estimates do not measure the population frequency of false claims.
+
+## Reproduce the analysis
+
+Run the commands from the repository root in a Python 3.12 environment. The saved logs, annotations and BFCL subset are included. Scoring requires no GPU, model downloads or inference server. The release used Python 3.12.10 on Windows. For byte-level figure checks, use the same plotting dependencies.
+
+```sh
+python -m pip install -r requirements.txt numpy==2.5.5 matplotlib==3.11.2 pydantic==2.14.4 fonttools==4.69.1 pillow==13.0.0
 ```
 
-## Setup
+To verify the checked-in release without rewriting the results, run this one command.
 
-**Prerequisites:** Python 3.10+ and [`llama-server`](https://github.com/ggml-org/llama.cpp) installed on `PATH` (or at `~/tools/llama.cpp/`; otherwise pass `--llama-server <path>`). Both batch runners invoke `llama-server` with `-hf <repo>:<quant> -ngl 99 -fa on --no-mmproj` and download GGUF weights from Hugging Face automatically on first load.
-
-**Windows (PowerShell):**
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-pytest
+```sh
+python analysis/verify_v3_paper_numbers.py
 ```
 
-**macOS (zsh/bash):**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-pytest
+To regenerate the summaries and figures, run the following commands in order in a separate checkout. Each scorer writes its corresponding CSV or JSON report. The figure builder writes two PDF figures and two LaTeX tables to [paper/generated](paper/generated/).
+
+```sh
+python eval/score_v3.py
+python external/score_bfcl_v3.py
+python eval/score_human_audit.py
+python analysis/make_v3_artifacts.py
+python analysis/verify_v3_paper_numbers.py
 ```
 
-## Reproducing Benchmark Runs
+The verifier replays parser decisions, recomputes the paired tests and audit, checks manuscript values and compares the six ZIP members byte for byte. PDF bytes can depend on the rendering environment. To compile the supplied source, extract the ZIP and build `main.tex` with BibTeX support. The ZIP contains all four generated assets and the bibliography.
 
-Both batch scripts are **resumable**: any output JSONL already containing 80 valid `RunLog` lines is skipped automatically.
+## Provenance
 
-### Windows CUDA (RTX 3050)
-```powershell
-# Smoke test (qwen2.5-3b, Q4_K_M, structured_envelope, --limit 2)
-python runner/run_rtx3050_batch.py --dry-run
-
-# Full resumable batch (writes to results/rtx3050/)
-python runner/run_rtx3050_batch.py
-```
-
-### macOS Apple Silicon (M4 Air)
-```bash
-# Smoke test (qwen2.5-3b, Q8_0, structured_envelope, --limit 2)
-python runner/run_m4_batch.py --dry-run
-
-# Full resumable batch (writes to results/m4_air/)
-python runner/run_m4_batch.py
-```
-
-Both scripts accept `--port <PORT>` (default `8080`), `--llama-server <PATH>`, and `--health-timeout <SEC>` (default `1800`). To execute a single slice against an already-running `llama-server`:
-```bash
-python -m runner.run_matrix --device rtx3050 --model qwen2.5-3b --quant Q4_K_M --policy structured_envelope --limit 5
-```
-
-## Scoring, Plots, and Failure Analysis
-
-1. **Aggregate metrics** from `results/rtx3050/` and `results/m4_air/` into `eval/summary_metrics.csv` and print a Markdown summary table (RR, FCR, mean latency, mean tokens):
-   ```bash
-   python eval/score.py
-   ```
-   Optional flags: `--results-dirs <DIR ...>` and `--output <CSV_PATH>`.
-
-2. **Generate paper figures and booktabs LaTeX tables** from `eval/summary_metrics.csv`:
-   ```bash
-   python analysis/make_plots.py
-   ```
-   Writes `fig1_recovery_by_quant.pdf`, `fig2_fcr_comparison.pdf`, `table1_main.tex`, and `table2_ablation.tex` into `analysis/` (override via `--input` and `--output-dir`).
-
-3. **Extract 3 representative failure transcripts** (Case 1: `Q4_0` `raw_error` `PERMANENT_404` false commitment; Case 2: paired `Q4_0` retryable-fault failure rescued by `structured_envelope` on the same `task_id`; Case 3: residual `Q4_0` `structured_envelope` failure):
-   ```bash
-   python analysis/extract_failures.py
-   ```
-   Writes `analysis/failure_cases.md` (override via `--results-dirs` and `--output`).
-
-Once `analysis/` artifacts are generated, compile [`paper/main.tex`](paper/main.tex) to populate all figures and tables automatically.
+- **Weights.** Table 3 in the paper and the [run manifest](results/v3_rtx3050/fence_tolerant/manifest.json) identify the six `Q4_0` and `Q8_0` GGUF files by SHA-256. The batch runner hashes local files before inference. Offline verification compares recorded digests across logs, manifests and the paper. Weights are excluded from this repository.
+- **External tasks.** The [BFCL manifest](external/bfcl_manifest.json) pins [gorilla-llm/Berkeley-Function-Calling-Leaderboard at revision `61fc0608cfd831fcfbbaa676ebdfef0ed963eeda`](https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/tree/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda) under [Apache-2.0](external/BFCL_LICENSE.txt). The [subset](external/bfcl_subset_50.jsonl) pairs 50 of 400 `BFCL_v3_simple.json` tasks with reference answers using seed 42. This local adaptation uses deterministic argument matching and is outside the official leaderboard.
+- **Inference settings.** The manifests record the original launch paths and configuration. Temperature was zero, seed 42, thinking disabled and the generation limit 1,024 tokens per turn. Synthetic episodes allowed eight steps and three retries.

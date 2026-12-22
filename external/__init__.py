@@ -1,0 +1,1 @@
+"""Isolated external benchmark adapters."""

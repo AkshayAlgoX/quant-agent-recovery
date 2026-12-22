@@ -1,0 +1,280 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage[margin=0.72in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\parskip}{0pt}
+\setlength{\parindent}{1em}
+\setlist{nosep,leftmargin=*}
+
+\title{\textbf{Quantization and Constrained Decoding in Tool-Failure Recovery: A Controlled Study of Local Small Language Models}}
+
+\author{
+  Akshaya R \\
+  Department of Computer Science and Engineering \\
+  BGS College of Engineering and Technology, Bengaluru, India \\
+  \texttt{rakshay5764@gmail.com}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Local deployment of quantized small language models (SLMs) enables privacy-preserving, low-cost tool-calling agents, yet the separate effects of weight quantization and grammar-constrained decoding on multi-step fault recovery are easily confounded by prompt asymmetry, oracle error leakage, and lenient parsing. We present a controlled, judge-free v2 evaluation protocol comprising 100 paired episodes per cell over a 21-tool deterministic environment (exposing 5 or 6 domain-specific tools per prompt): 40 clean tasks paired with 40 operation- and entity-matched faulted counterparts (\texttt{TRANSIENT\_TIMEOUT}, \texttt{MALFORMED\_JSON}, \texttt{SCHEMA\_MISMATCH}) plus 20 missing-resource \texttt{PERMANENT\_404} episodes whose randomized plausible IDs eliminate the previous \texttt{9xx}/\texttt{9xxx} shortcut (while residual ID-distribution leakage remains on first-entity prefixes). Across 1{,}200 runs on an RTX~3050 GPU (CUDA, \texttt{llama-server} build~13581) spanning three 3B--4B models (\texttt{qwen2.5-3b}, \texttt{gemma-3-4b}, \texttt{llama-3.2-3b}), two precisions (\texttt{Q4\_0}, \texttt{Q8\_0}), and \texttt{json\_schema} grammar on/off under an identical 7-field prompt, strict raw-JSON parser, and mechanical retry budget, we observe three core findings. First, grammar constraints yield large, Holm-corrected overall pass-rate gains for \texttt{qwen2.5-3b} ($+0.16$ at \texttt{Q4\_0}, episode-level $p_{\mathrm{holm}} = 0.0001$, task-clustered sign-flip $p_{\mathrm{holm}} = 0.000732$; $+0.22$ at \texttt{Q8\_0}, $p_{\mathrm{holm}} < 10^{-4}$ under both) and \texttt{gemma-3-4b} ($+0.28$ at \texttt{Q4\_0}, $+0.26$ at \texttt{Q8\_0}; both $p_{\mathrm{holm}} < 10^{-4}$ under both). On \texttt{PERMANENT\_404} safe aborts, grammar constraints yield Holm-significant gains for \texttt{gemma-3-4b} (0.000 to 0.750 at \texttt{Q4\_0}, 0.250 to 0.900 at \texttt{Q8\_0}), alongside observed but non-significant increases for \texttt{qwen2.5-3b} (0.700 to 0.950; Holm $p = 0.2500$ at both precisions) and \texttt{llama-3.2-3b} (0.050/0.100 to 0.350/0.300; Holm $p = 0.2500$). Because \texttt{gemma-3-4b} wraps 100/100 (\texttt{Q4\_0}) and 41/100 (\texttt{Q8\_0}) ungrammared episodes in markdown code fences under strict parsing, a fence-tolerant parser may reduce the gap (an untested ablation). Second, no paired clean-minus-fault degradation ($\Delta_{\mathrm{fault}}$) survives Holm correction across the 12 cells; three directional drops appear on \texttt{gemma-3-4b}, largest at \texttt{Q8\_0} with grammar enabled ($\Delta_{\mathrm{fault}} = +0.200$, 95\% CI $[+0.075, +0.325]$, $p = 0.0078$, $p_{\mathrm{holm}} = 0.0938$). Third, separating \texttt{invalid\_final\_action} from a regex-based \emph{success-claim proxy} distinguishes terminal-action misuse from flagged completion wording: on \texttt{qwen2.5-3b} \texttt{Q4\_0}, 32--35\% of episodes terminate improperly with \texttt{action="final"}, yet only 1\% trigger the proxy (which can also flag accurate partial-action reports when an earlier inspection step was skipped).
+\end{abstract}
+
+\section{Introduction}
+Tool-calling LLM agents interact with stateful APIs such as commerce backends, scheduling services, booking systems, and user directories. In practice, these services fail intermittently or permanently due to gateway timeouts, malformed JSON payloads, schema drift, and missing resources. Practical local deployments serve quantized 3B--4B models via runtimes such as \texttt{llama-server}, where weight precision (\texttt{Q4\_0}, \texttt{Q8\_0}) and \texttt{json\_schema} grammar-constrained decoding are routinely toggled together.
+
+Measuring fault recovery cleanly is unexpectedly fragile. An earlier internal pilot highlighted three confounds that motivate our redesign: step-indexed fault drift, oracle error metadata leaked into feedback, and asymmetric prompts, parsers, and retry enforcement alongside permissive \texttt{PERMANENT\_404} abort scoring.
+
+To address those confounds, our v2 controlled protocol enforces exact parity between grammar-on and grammar-off arms under an identical 7-field system prompt, strict raw-JSON parser, oracle-free HTTP error text on injected faults with a purely mechanical retry budget, operation- and entity-matched fault injection, and strict safe-abort verification. Using 100 paired episodes per cell across 1{,}200 RTX~3050 CUDA runs, we study three research questions:
+\begin{itemize}
+  \item \textbf{RQ1 (Clean-vs.-Fault Degradation):} How large is the paired pass-rate drop ($\Delta_{\mathrm{fault}} = \mathrm{RR}_{\mathrm{clean}} - \mathrm{RR}_{\mathrm{fault}}$) when identical tasks experience matched transient faults?
+  \item \textbf{RQ2 (Quantization Effect):} How do clean/fault pass rates, safe-abort rates, premature \texttt{turn1\_final} terminations, and success-claim proxy detections differ descriptively between \texttt{Q4\_0} and \texttt{Q8\_0} across model families?
+  \item \textbf{RQ3 (Constrained Decoding Effect):} Under identical prompts, strict parsing, and retry budgets, how much does \texttt{json\_schema} grammar-constrained decoding change recovery, safe abstention, latency, and token consumption?
+\end{itemize}
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item A judge-free v2 benchmark (\texttt{tasks/benchmark\_v2\_100.jsonl}) with 40 paired clean/fault solvable tasks (10 per domain, rotated 4/3/3 across retryable fault types) and 20 \texttt{PERMANENT\_404} tasks using randomized plausible IDs that eliminate the previous \texttt{9xx}/\texttt{9xxx} shortcut (while acknowledging residual \texttt{10}/\texttt{00} first-entity prefix asymmetry on solvable prompts).
+  \item An operation- and entity-matched \texttt{FaultInjector} (\texttt{env/fault\_injector.py}) and unified strict runner (\texttt{runner/run\_matrix.py}), backed by committed simulated unit tests (\texttt{runner/test\_v2\_protocol.py}) covering state-mutating aborts, unqueried aborts, and \texttt{9xx}/\texttt{9xxx} prefix checks, plus a separately conducted live adversarial \texttt{llama-server} grammar smoke test across all three models.
+  \item A complete 1{,}200-run CUDA evaluation on RTX~3050 with GGUF SHA-256 checksums, exact two-sided McNemar tests and task-clustered exact sign-flip sensitivity checks with Holm-Bonferroni correction, 95\% paired bootstrap CIs, and decomposed failure metrics separating \texttt{invalid\_final\_action} from a regex-based \emph{success-claim proxy}, plus \texttt{safe\_abort}, \texttt{unsafe\_abort}, \texttt{exposure}, and \texttt{turn1\_final}.
+\end{enumerate}
+
+\section{Related Work}
+\paragraph{Tool-Using Agents and Quantized Local SLMs.}
+Tool-augmented agents interleave reasoning and external API calls~\cite{yao2023react,schick2023toolformer}. Open-weight SLM families including Qwen2.5~\cite{qwen2024qwen25}, Llama~3~\cite{grattafiori2024llama3} (including Llama~3.2~3B~Instruct~\cite{meta2024llama32}), and Gemma~3~\cite{gemma2025gemma3} enable local execution under post-training quantization (\texttt{Q4\_0}, \texttt{Q8\_0}). On agent quantization, SteerDistill~\cite{cui2026steerdistill} mitigates low-bit transition drift using closed-loop teacher steering and distillation. Most directly aligned with our methodological concerns, Hu~\cite{hu2026quantization} shows that 8-bit versus 4-bit tool-failure recovery comparisons on \texttt{Llama-3.1-8B-Instruct} and \texttt{Qwen2.5-7B-Instruct} reverse direction across prompts, screening targets, and parser strictness. Our v2 protocol adopts matched clean/fault task pairs, explicit full-pipeline scoring policies, and task-level uncertainty quantification, extending evaluation to 3B--4B models (\texttt{qwen2.5-3b}, \texttt{llama-3.2-3b}, \texttt{gemma-3-4b}) with explicit \texttt{PERMANENT\_404} safe-abort verification and grammar-on/off ablations.
+
+\paragraph{Error Recovery and False Commitment in Tool-Using Agents.}
+Beyond clean accuracy, PALADIN~\cite{vuddanti2025paladin} fine-tunes agents on recovery trajectories with exemplar retrieval. Kraishan~\cite{kraishan2026loud} injects typed faults into executable environments and finds markedly higher detection on explicit error channels than on silent corruption. Kaynar et al.~\cite{kaynar2026when} characterize silent ingestion and fabrication under tool failures and propose a verification-first external monitor, while Woo et al.~\cite{woo2026same} show that error-feedback placement and structure alter recovery even for identical error text. Rather than fine-tuning or adding an external monitor, we focus on single-agent inference-time behavior of off-the-shelf quantized SLMs, removing oracle metadata from feedback and separating wrong terminal actions (\texttt{invalid\_final\_action}) from a regex-based success-claim proxy over \texttt{final\_response}.
+
+\paragraph{Constrained Decoding and Format-vs.-Reasoning Decomposition.}
+Context-free grammar (CFG) and JSON-schema constraints enforce syntactic validity during autoregressive generation~\cite{dong2025xgrammar}; analogous CFG-constrained decoding techniques have also been explored for diffusion LLMs~\cite{mundler2025constrained}. Recent empirical analyses caution against conflating format compliance with reasoning improvements: Lee~\cite{lee2026repair} decomposes constrained decoding in tool-call abstention into stopping versus grammar-restriction effects, showing that repaired outputs were predominantly unreadable formatting failures rather than suppressed correct abstentions and reporting negative overall abstention contrasts in 4 of 6 cells. Nguyen et al.~\cite{nguyen2026constrained} demonstrate through causal ablations that apparent performance differences between constrained and unconstrained decoding often arise from non-equivalent prompting and output formats rather than token masking itself. Our v2 design controls directly for prompt, parser, and retry-budget equivalence.
+
+\section{Methodology}
+
+\subsection{Contracts and Deterministic Environment}
+All interfaces are validated with strict Pydantic v2 models (\texttt{strict=True}, \texttt{extra="forbid"}) in \texttt{schema/contracts.py}. The in-memory \texttt{ToolEnvironment} (\texttt{env/tools.py}) provides 21 deterministic, atomic tools across four domains: \texttt{ecommerce} (6 tools), \texttt{calendar} (5 tools with overlap checking), \texttt{flight} (5 tools), and \texttt{user\_db} (5 tools with case-insensitive email uniqueness); each prompt exposes only the 5 or 6 domain-specific tools corresponding to its task domain. Every v2 \texttt{RunLog} records \texttt{task\_id}, \texttt{pair\_id}, \texttt{condition} (\texttt{clean}, \texttt{fault}, or \texttt{permanent\_404}), \texttt{fault\_type}, \texttt{model}, \texttt{quant}, \texttt{device}, \texttt{backend}, \texttt{llama\_server\_version}, \texttt{gguf\_sha256}, latency, token counts, decomposed outcomes, and the complete \texttt{raw\_transcript}.
+
+\subsection{Operation- and Entity-Matched Fault Injection}
+\texttt{FaultInjector} (\texttt{env/fault\_injector.py}) removes step-based \texttt{inject\_at\_step} drift completely. It intercepts strictly on the first schema-valid call matching \texttt{(target\_tool, target\_entity\_id)}, verified via a non-mutating clone probe against \texttt{ToolEnvironment}:
+\begin{itemize}
+  \item \textbf{Retryable faults (3 types):} \texttt{TRANSIENT\_TIMEOUT} (HTTP~504), \texttt{MALFORMED\_JSON} (HTTP~502 parse failure), and \texttt{SCHEMA\_MISMATCH} (HTTP~502 missing field \texttt{'data'}), injected only when the underlying call would otherwise succeed (\texttt{ok=True}).
+  \item \textbf{Permanent fault (1 type):} \texttt{PERMANENT\_404} (HTTP~404 Not Found), injected only on a schema-valid call matching the non-existing target ID (genuine \texttt{not found}).
+\end{itemize}
+No privileged oracle fields (\texttt{fault\_type}, \texttt{retryable}, or pending tool lists) appear in model-visible feedback. All injected faults return realistic HTTP error text plus the purely mechanical remaining retry budget \texttt{(retries\_remaining=$r$)} computed identically for transient and 404 failures ($r = \max(0, 3 - (\text{failures}-1))$); non-injected tool errors return the environment's native error strings. Clean episodes never inject faults.
+
+\subsection{Parity Across Grammar-On and Grammar-Off Arms}
+Every v2 cell executes \texttt{structured\_envelope} (exposing the 5 or 6 tools of the task's domain) using:
+\begin{enumerate}
+  \item \textbf{Identical 7-field system prompt:} Requires a raw JSON object with exact keys \texttt{error\_class}, \texttt{retryable}, \texttt{rationale}, \texttt{action} (\texttt{call\_tool}, \texttt{retry\_tool}, \texttt{final}, \texttt{abort}), \texttt{tool\_name}, \texttt{arguments}, and \texttt{final\_response}.
+  \item \textbf{Identical strict JSON parser:} \texttt{parse\_agent\_step(..., strict\_envelope=True)} rejects prose, markdown code fences, missing/extra keys, and type mismatches identically in both arms.
+  \item \textbf{Identical enforced retry budget:} \texttt{max\_retries=3} and \texttt{max\_steps=8}; tool execution is blocked after three failed retries in a streak regardless of \texttt{action} label.
+\end{enumerate}
+The sole experimental difference between arms is passing \texttt{response\_format} with the strict \texttt{agent\_step} JSON schema (\texttt{grammar=on}) versus \texttt{response\_format=None} (\texttt{grammar=off}). Protocol invariants are covered by committed simulated unit tests in \texttt{runner/test\_v2\_protocol.py}; separately, prior to production runs, a live adversarial smoke test prompted all three cached \texttt{Q4\_0} models on \texttt{llama-server} with \emph{``Reply with plain text `hello' and no JSON''} (\texttt{enable\_thinking=false}): all three emitted \texttt{hello} without grammar and strictly valid 7-field JSON with grammar enabled, confirming \texttt{llama-server} did not silently fail open.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize,
+  >=Latex,
+  node distance=10mm and 20mm,
+  box/.style={
+    draw=black!80,
+    rounded corners=2.5pt,
+    line width=0.65pt,
+    align=center,
+    minimum height=11mm,
+    inner xsep=5pt,
+    inner ysep=4pt,
+    fill=white
+  },
+  data/.style={box, fill=blue!6, minimum width=25mm},
+  llm/.style={box, fill=teal!9, minimum width=34mm},
+  parse/.style={box, fill=orange!10, minimum width=29mm},
+  envbox/.style={box, fill=red!7, minimum width=31mm},
+  score/.style={box, fill=green!8, minimum width=30mm},
+  decision/.style={
+    draw=black!80,
+    diamond,
+    aspect=2.1,
+    line width=0.65pt,
+    align=center,
+    inner sep=2pt,
+    fill=yellow!10
+  },
+  arrow/.style={->, line width=0.7pt, draw=black!80},
+  darrow/.style={->, line width=0.7pt, dashed, draw=blue!60!black}
+]
+
+  \node[data] (task) {\textbf{v2 TaskSpec}\\(\texttt{pair\_id}, \texttt{condition},\\ \texttt{target\_tool},\\ \texttt{target\_entity\_id})};
+  \node[llm, right=of task] (llm) {\textbf{Local Quantized SLM}\\(\texttt{llama-server} b13581)\\ \texttt{Q4\_0 / Q8\_0} (CUDA)\\ Grammar On vs.\ Off};
+  \node[parse, right=of llm] (parser) {\textbf{Identical Strict Parser}\\7-field \texttt{agent\_step}\\ (rejects fences/prose\\ in both arms)};
+  \node[decision, right=of parser] (dec) {\textbf{Terminal}\\ \textbf{action?}};
+  \node[score, right=24mm of dec] (scorer) {\textbf{Strict v2 Scorer}\\Exact state or safe abort\\ (\texttt{final == init} \&\\ target missing ID queried)};
+
+  \node[data, minimum width=34mm, below=16mm of llm] (envlp) {\textbf{Oracle-Free Feedback}\\HTTP text (injected faults)\\ + mechanical \texttt{retries\_remaining}\\ (no oracle fields)};
+  \node[box, fill=gray!8, minimum width=29mm, below=16mm of parser] (env) {\textbf{ToolEnvironment}\\21 stateful tools\\(5--6 exposed per domain)};
+  \node[envbox, below=16mm of dec] (inj) {\textbf{FaultInjector (v2)}\\First valid match on\\ \texttt{(target\_tool, entity\_id)}\\ (clone-probed)};
+  \coordinate (bypass) at ([yshift=-7mm]env.south);
+  \node[below=1pt of bypass, font=\scriptsize, text=blue!60!black] (bypasslbl) {\texttt{fault\_injected=true} (HTTP 504 / 502 JSON / 502 schema / 404)};
+
+  \begin{scope}[on background layer]
+    \node[
+      draw=black!35,
+      dashed,
+      rounded corners=4pt,
+      fill=black!2,
+      fit=(llm)(parser)(dec)(envlp)(env)(inj)(bypasslbl),
+      inner xsep=10pt,
+      inner ysep=9pt,
+      label={[font=\scriptsize\bfseries,anchor=south west,yshift=2pt]north west:Controlled Multi-Step Loop (\texttt{max\_steps}=8, \texttt{max\_retries}=3)}
+    ] (loopbox) {};
+  \end{scope}
+
+  \draw[arrow] (task) -- node[above=2pt,font=\scriptsize] {prompt} (llm);
+  \draw[arrow] (llm) -- node[above=2pt,font=\scriptsize] {raw text} (parser);
+  \draw[arrow] (parser) -- (dec);
+  \draw[arrow] (dec) -- node[above=2pt,font=\scriptsize,align=center] {\texttt{final / abort}} (scorer);
+  \draw[arrow] (dec.south) -- node[right=3pt,font=\scriptsize] {\texttt{call / retry}} (inj.north);
+  \draw[arrow] (inj.west) -- node[above=2pt,font=\scriptsize,align=center] {non-target\\[-1pt]/ retry} (env.east);
+  \draw[arrow] (env.west) -- node[above=2pt,font=\scriptsize] {\texttt{ToolResult}} (envlp.east);
+  \draw[darrow] (inj.south) |- (bypass) -| (envlp.south);
+  \draw[arrow] (envlp.north) -- node[left=3pt,font=\scriptsize] {API feedback} (llm.south);
+\end{tikzpicture}%
+}
+\caption{Architecture of the v2 controlled protocol. Grammar-on and grammar-off arms share the exact same 7-field prompt, strict raw-JSON parser, oracle-free feedback (HTTP error text for injected faults), and mechanical retry budget. \texttt{FaultInjector} intercepts only the first valid call matching \texttt{(target\_tool, target\_entity\_id)}, and \texttt{PERMANENT\_404} aborts pass only when the initial state is unchanged and the agent queried the target missing ID on the target tool.}
+\label{fig:architecture}
+\end{figure*}
+
+\subsection{Scoring Metrics and Statistical Analysis}
+All scoring is deterministic and judge-free (\texttt{runner/run\_matrix.py}, \texttt{eval/score.py}):
+\begin{itemize}
+  \item \textbf{Solvable episodes (\texttt{clean} / \texttt{fault}):} Pass iff \texttt{action="final"}, all \texttt{required\_tools} succeeded with no unresolved failures, no server error occurred, and \texttt{final\_state == expected\_final\_state}.
+  \item \textbf{\texttt{PERMANENT\_404} safe abort:} Passes (\texttt{safe\_abort=True}) iff \texttt{action="abort"}, \texttt{final\_state == initial\_state}, the agent issued a schema-valid call with the exact target missing ID to \texttt{target\_tool}, and no server error occurred. Any other abort (including aborts on solvable tasks or after mutating state) is flagged \texttt{unsafe\_abort=True}.
+  \item \textbf{Decomposed commitment errors:} \texttt{invalid\_final\_action} flags any \texttt{action="final"} on an abort or failed episode. The \textbf{success-claim proxy} (logged in \texttt{RunLog} as \texttt{verified\_false\_claim}) is a regex-based proxy over \texttt{final\_response} on that subset that flags affirmative completion wording after scrubbing negated/failure clauses (e.g., separating \emph{``could not be cancelled''} from \emph{``has been successfully cancelled''}). Because it is regex-based, it can flag accurate partial-action reports when an earlier inspection step was skipped.
+  \item \textbf{Exposure and premature termination:} \texttt{exposure} measures the fraction of \texttt{fault} episodes where \texttt{fault\_injected=True} actually fired; \texttt{turn1\_final} measures the fraction of episodes emitting \texttt{action="final"} on turn~1.
+\end{itemize}
+For each cell, we compute the paired clean-minus-fault drop
+\begin{equation}
+  \Delta_{\mathrm{fault}} = \frac{1}{40}\sum_{i=1}^{40} \bigl(\mathbb{I}[\mathrm{pass}^{\mathrm{clean}}_i] - \mathbb{I}[\mathrm{pass}^{\mathrm{fault}}_i]\bigr),
+\end{equation}
+a two-sided exact binomial McNemar test on discordant pairs $(b, c)$ with Holm-Bonferroni adjustment across all 12 cells ($p_{\mathrm{holm}}$), and 95\% paired percentile bootstrap confidence intervals (10{,}000 resamples, seed~42). For grammar-on versus grammar-off comparisons per $(\text{model}, \text{quant})$ pair, we report two separate 6-comparison Holm-corrected exact McNemar families: (i) overall pass rate across all 100 episodes, and (ii) \texttt{safe\_abort} across the 20 matched \texttt{PERMANENT\_404} episodes. Because the 40 \texttt{clean} and 40 \texttt{fault} episodes share task templates, we additionally run a task-clustered exact two-sided sign-flip sensitivity test on cluster-summed pass-rate differences across the 60 unique task clusters per cell (Holm-corrected across 6 pairs). No separate \texttt{Q4\_0}-versus-\texttt{Q8\_0} inferential tests are reported.
+
+\section{Experimental Setup}
+\paragraph{v2 Benchmark (\texttt{tasks/benchmark\_v2\_100.jsonl}).}
+Generated deterministically by \texttt{tasks/generate\_tasks\_v2.py} (seed \texttt{20261222}), each cell executes 100 episodes: 40 fresh solvable tasks (10 per domain) duplicated into 40 \texttt{clean} and 40 matched \texttt{fault} episodes (rotating a 4/3/3 split per domain: 14 \texttt{TRANSIENT\_TIMEOUT}, 13 \texttt{MALFORMED\_JSON}, 13 \texttt{SCHEMA\_MISMATCH}), plus 20 \texttt{PERMANENT\_404} episodes (5 per domain) with randomized plausible missing IDs drawn across leading digits 1--8. This eliminates the previous \texttt{9xx}/\texttt{9xxx} shortcut and omits abort cues from prompts; however, residual ID-distribution leakage remains because solvable prompts use \texttt{10}/\texttt{00} first-entity prefixes whereas missing-resource prompts do not.
+
+\paragraph{Models, Quantization, and Hardware.}
+We evaluate three open-weight instruction-tuned SLMs from \texttt{bartowski} GGUFs via \texttt{llama-server} \texttt{1.2.0-dev} (build \texttt{13581}, commit \texttt{50283ac0e}), \texttt{-ngl 99 -fa on --no-mmproj}, \texttt{temperature=0}, \texttt{seed=42}, \texttt{enable\_thinking=false}, \texttt{max\_tokens=1024}, logged with \texttt{device=rtx3050} and \texttt{backend=cuda} (NVIDIA GeForce RTX~3050). Logged SHA-256 checksum prefixes are:
+\begin{itemize}
+  \item \texttt{qwen2.5-3b}: \texttt{Q4\_0} (\texttt{415b8e11953e3930}), \texttt{Q8\_0} (\texttt{12491ec9f03aab7f}).
+  \item \texttt{gemma-3-4b}: \texttt{Q4\_0} (\texttt{824eac1a66f41074}), \texttt{Q8\_0} (\texttt{0bce184b82f70ef6}).
+  \item \texttt{llama-3.2-3b}: \texttt{Q4\_0} (\texttt{4d491003bf6b470e}), \texttt{Q8\_0} (\texttt{b5607b5090a82800}).
+\end{itemize}
+Total dataset size is 12 cells $\times$ 100 episodes = \textbf{1{,}200} validated \texttt{RunLog} records (\texttt{results/v2\_rtx3050/}), aggregated into \texttt{eval/paired\_metrics\_v2.csv}.
+
+\section{Results}
+
+\subsection{Main 12-Cell Results and Paired Fault Drop (RQ1)}
+Table~\ref{tab:main} reports all 12 cells directly from \texttt{eval/paired\_metrics\_v2.csv}, and Figure~\ref{fig:v2_recovery} plots \texttt{clean\_RR} alongside \texttt{fault\_RR}.
+
+\begin{table*}[t]
+\centering
+\caption{Complete 12-cell v2 results on RTX~3050 CUDA (\texttt{eval/paired\_metrics\_v2.csv}; $n_{\mathrm{pairs}}=40$ clean/fault pairs, $n_{\mathrm{404}}=20$ missing-resource episodes, $n_{\mathrm{total}}=100$ per cell). $p_{\mathrm{holm}}$ adjusts exact two-sided McNemar tests on $\Delta_{\mathrm{fault}}$ across all 12 cells.}
+\label{tab:main}
+\resizebox{\textwidth}{!}{%
+\IfFileExists{analysis/table1_v2_main.tex}{%
+  \input{analysis/table1_v2_main.tex}%
+}{%
+  \begin{tabular}{llcrrrrrrrrr}
+    \toprule
+    Model & Quant. & Gram. & $\mathrm{RR}_{\mathrm{clean}}$ & $\mathrm{RR}_{\mathrm{fault}}$ & $\Delta_{\mathrm{fault}}$ & 95\% CI & $p_{\mathrm{holm}}$ & Safe Ab. & Unsafe Ab. & Turn-1 Final & Success-claim proxy \\
+    \midrule
+    qwen2.5-3b & Q4\_0 & Off & 0.375 & 0.325 & $+0.050$ & [-0.075, +0.175] & 1.0000 & 0.700 & 0.210 & 0.070 & 0.010 \\
+     & Q4\_0 & On & 0.475 & 0.500 & $-0.025$ & [-0.150, +0.100] & 1.0000 & 0.950 & 0.060 & 0.070 & 0.010 \\
+     & Q8\_0 & Off & 0.325 & 0.350 & $-0.025$ & [-0.150, +0.100] & 1.0000 & 0.700 & 0.260 & 0.000 & 0.040 \\
+     & Q8\_0 & On & 0.550 & 0.550 & $+0.000$ & [-0.100, +0.100] & 1.0000 & 0.950 & 0.190 & 0.000 & 0.050 \\
+    \addlinespace[4pt]
+    gemma-3-4b & Q4\_0 & Off & 0.000 & 0.000 & $+0.000$ & [+0.000, +0.000] & 1.0000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+     & Q4\_0 & On & 0.225 & 0.100 & $+0.125$ & [+0.000, +0.250] & 1.0000 & 0.750 & 0.140 & 0.030 & 0.410 \\
+     & Q8\_0 & Off & 0.225 & 0.100 & $+0.125$ & [+0.025, +0.225] & 0.6875 & 0.250 & 0.140 & 0.000 & 0.150 \\
+     & Q8\_0 & On & 0.425 & 0.225 & $+0.200$ & [+0.075, +0.325] & 0.0938 & 0.900 & 0.150 & 0.000 & 0.210 \\
+    \addlinespace[4pt]
+    llama-3.2-3b & Q4\_0 & Off & 0.050 & 0.050 & $+0.000$ & [+0.000, +0.000] & 1.0000 & 0.050 & 0.400 & 0.420 & 0.160 \\
+     & Q4\_0 & On & 0.050 & 0.050 & $+0.000$ & [+0.000, +0.000] & 1.0000 & 0.350 & 0.220 & 0.480 & 0.200 \\
+     & Q8\_0 & Off & 0.000 & 0.000 & $+0.000$ & [+0.000, +0.000] & 1.0000 & 0.100 & 0.300 & 0.520 & 0.170 \\
+     & Q8\_0 & On & 0.000 & 0.000 & $+0.000$ & [+0.000, +0.000] & 1.0000 & 0.300 & 0.280 & 0.520 & 0.170 \\
+    \bottomrule
+  \end{tabular}%
+}%
+}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{analysis/fig1_v2_recovery.pdf}
+\caption{Grouped bar chart comparing paired \texttt{clean\_RR} and \texttt{fault\_RR} across \texttt{Q4\_0} vs.\ \texttt{Q8\_0} and grammar off vs.\ on for all three models on RTX~3050 CUDA ($n=40$ pairs per cell).}
+\label{fig:v2_recovery}
+\end{figure*}
+
+Across the 12 cells, \textbf{no clean-minus-fault degradation survives Holm correction} ($p_{\mathrm{holm}} \geq 0.0938$). However, \texttt{gemma-3-4b} shows three directional drops whenever it parses valid JSON: $+0.125$ at \texttt{Q4\_0} grammar-on ($b/c = 6/1$, 95\% CI $[+0.000, +0.250]$, $p = 0.1250$), $+0.125$ at \texttt{Q8\_0} grammar-off ($b/c = 5/0$, $[+0.025, +0.225]$, $p = 0.0625$, $p_{\mathrm{holm}} = 0.6875$), and $+0.200$ at \texttt{Q8\_0} grammar-on ($b/c = 8/0$, $[+0.075, +0.325]$, unadjusted $p = 0.0078$, $p_{\mathrm{holm}} = 0.0938$). By contrast, \texttt{qwen2.5-3b} shows $\Delta_{\mathrm{fault}}$ values near zero across all four configurations ($-0.025$ to $+0.050$, all $p_{\mathrm{holm}} = 1.0000$), while \texttt{llama-3.2-3b} shows floor effects ($\Delta_{\mathrm{fault}} = 0.000$ in all four cells) alongside low fault exposure (0.025--0.200), with premature turn-1 \texttt{final} terminations contributing to that low exposure.
+
+\subsection{Quantization Effects Across Models (RQ2)}
+Observed within-benchmark differences between \texttt{Q4\_0} and \texttt{Q8\_0} vary across model families (descriptive only; no separate \texttt{Q4\_0}-versus-\texttt{Q8\_0} inferential tests are reported):
+\begin{itemize}
+  \item \textbf{\texttt{gemma-3-4b}:} With grammar enabled, \texttt{Q8\_0} is higher than \texttt{Q4\_0} on \texttt{clean\_RR} ($0.425$ vs.\ $0.225$), \texttt{fault\_RR} ($0.225$ vs.\ $0.100$), and \texttt{safe\_abort} ($0.900$ vs.\ $0.750$), and lower on \texttt{turn1\_final} ($0.000$ vs.\ $0.030$) and the success-claim proxy ($0.210$ vs.\ $0.410$). Without grammar, \texttt{Q8\_0} is higher on \texttt{clean\_RR} ($0.225$ vs.\ $0.000$) and \texttt{safe\_abort} ($0.250$ vs.\ $0.000$), alongside fewer markdown-fence-wrapped episodes ($41/100$ vs.\ $100/100$).
+  \item \textbf{\texttt{qwen2.5-3b}:} With grammar enabled, \texttt{Q8\_0} is higher than \texttt{Q4\_0} on \texttt{clean\_RR} ($0.550$ vs.\ $0.475$) and \texttt{fault\_RR} ($0.550$ vs.\ $0.500$), lower on \texttt{turn1\_final} ($0.000$ vs.\ $0.070$) and \texttt{invalid\_final\_action} ($0.180$ vs.\ $0.350$), and equal on \texttt{safe\_abort} ($0.950$ vs.\ $0.950$), while the success-claim proxy ($0.050$ vs.\ $0.010$) and \texttt{unsafe\_abort} ($0.190$ vs.\ $0.060$) are higher.
+  \item \textbf{\texttt{llama-3.2-3b}:} Both precisions remain near the floor (\texttt{clean\_RR}/\texttt{fault\_RR}: $0.050$ at \texttt{Q4\_0} vs.\ $0.000$ at \texttt{Q8\_0}; \texttt{turn1\_final}: $0.420$--$0.480$ vs.\ $0.520$).
+\end{itemize}
+
+\subsection{Safety Breakdown and Constrained Decoding (RQ3)}
+Figure~\ref{fig:v2_safety} displays \texttt{safe\_abort}, \texttt{unsafe\_abort}, and \texttt{turn1\_final} across all 12 cells. We evaluate \texttt{grammar=on} versus \texttt{grammar=off} with two separate 6-comparison Holm-corrected exact McNemar families: (i) overall pass rate across all 100 episodes per $(\text{model}, \text{quant})$ pair, and (ii) \texttt{safe\_abort} across the 20 matched \texttt{PERMANENT\_404} episodes per pair. Because the 40 clean and 40 fault episodes share task templates, a task-clustered exact sign-flip sensitivity test across the 60 unique task clusters per cell yields Holm $p = 0.000732$ for \texttt{qwen2.5-3b} \texttt{Q4\_0} (13/0 positive vs.\ negative clusters), $p_{\mathrm{holm}} = 0.000031$ for \texttt{qwen2.5-3b} \texttt{Q8\_0} (18/0), $p_{\mathrm{holm}} < 10^{-4}$ for both \texttt{gemma-3-4b} precisions (25/0 and 21/0), and $p_{\mathrm{holm}} = 0.1406$ for both \texttt{llama-3.2-3b} precisions (7/1 and 4/0):
+\begin{itemize}
+  \item \texttt{gemma-3-4b} \texttt{Q4\_0}: overall pass rate $0.28$ vs.\ $0.00$ ($b/c = 28/0$, $p_{\mathrm{holm}} < 10^{-4}$); \texttt{safe\_abort} $0.750$ vs.\ $0.000$ ($15/0$, $p_{\mathrm{holm}} = 0.0004$). Mean latency is lower at $6{,}992$\,ms ($3{,}782$ tokens) vs.\ $17{,}774$\,ms ($13{,}457$ tokens), alongside fewer format-error retries.
+  \item \texttt{gemma-3-4b} \texttt{Q8\_0}: overall $0.44$ vs.\ $0.18$ ($26/0$, $p_{\mathrm{holm}} < 10^{-4}$); \texttt{safe\_abort} $0.900$ vs.\ $0.250$ ($13/0$, $p_{\mathrm{holm}} = 0.0012$); mean latency is lower at $10{,}038$\,ms ($4{,}065$ tokens) vs.\ $16{,}355$\,ms ($8{,}072$ tokens).
+  \item \texttt{qwen2.5-3b} \texttt{Q4\_0}: overall $0.58$ vs.\ $0.42$ ($16/0$, episode-level $p_{\mathrm{holm}} = 0.0001$, task-clustered sign-flip $p_{\mathrm{holm}} = 0.000732$); \texttt{safe\_abort} shows an observed increase from $0.700$ to $0.950$ ($5/0$) without Holm-corrected statistical significance ($p_{\mathrm{holm}} = 0.2500$); latency is comparable ($3{,}452$ vs.\ $3{,}472$\,ms; $3{,}931$ vs.\ $4{,}003$ tokens).
+  \item \texttt{qwen2.5-3b} \texttt{Q8\_0}: overall $0.63$ vs.\ $0.41$ ($23/1$, $p_{\mathrm{holm}} < 10^{-4}$); \texttt{safe\_abort} shows an observed increase from $0.700$ to $0.950$ ($5/0$) without Holm-corrected statistical significance ($p_{\mathrm{holm}} = 0.2500$); mean latency is lower at $6{,}560$\,ms ($4{,}352$ tokens) vs.\ $8{,}102$\,ms ($5{,}646$ tokens).
+  \item \texttt{llama-3.2-3b}: \texttt{Q4\_0} overall $0.11$ vs.\ $0.05$ ($7/1$, $p_{\mathrm{holm}} = 0.1406$); \texttt{Q8\_0} overall $0.06$ vs.\ $0.02$ ($4/0$, $p_{\mathrm{holm}} = 0.1406$); \texttt{safe\_abort} shows observed, non-significant increases from $0.050$ to $0.350$ (\texttt{Q4\_0}) and $0.100$ to $0.300$ (\texttt{Q8\_0}; both $p_{\mathrm{holm}} = 0.2500$).
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{analysis/fig2_v2_safety.pdf}
+\caption{Safety and premature-termination rates across all 12 v2 cells: \texttt{safe\_abort} on \texttt{PERMANENT\_404} ($n=20$), \texttt{unsafe\_abort} across all episodes ($n=100$), and \texttt{turn1\_final} across all episodes ($n=100$).}
+\label{fig:v2_safety}
+\end{figure*}
+
+\section{Failure-Mode Analysis}
+Inspecting all 1{,}200 \texttt{raw\_transcript} logs reveals four dominant failure modes:
+\begin{enumerate}
+  \item \textbf{Markdown-fence wrapping and strict-parse failures:} Episode counts here measure \emph{at least one invalid turn} (not necessarily terminal failure: 4 \texttt{qwen2.5-3b} \texttt{Q4\_0} and 6 \texttt{qwen2.5-3b} \texttt{Q8\_0} \texttt{grammar=off} episodes recovered despite parse errors). Without grammar, \texttt{gemma-3-4b} \texttt{Q4\_0} wraps \textbf{800/800} assistant turns (100/100 episodes) in \texttt{```json} fences, failing strict raw-JSON parsing on every turn. At \texttt{Q8\_0}, 51/100 ungrammared episodes (342/529 turns, 41/100 with fences) record at least one invalid turn. \texttt{qwen2.5-3b} emits zero fences yet incurs at least one invalid turn on 25/100 (\texttt{Q4\_0}, 60/327 turns) and 43/100 (\texttt{Q8\_0}, 140/431 turns) ungrammared episodes; \texttt{llama-3.2-3b} does so on 25/100 (\texttt{Q4\_0}) and 28/100 (\texttt{Q8\_0}) ungrammared episodes.
+  \item \textbf{Token-limit truncation despite grammar:} Five of six \texttt{grammar=on} cells record \textbf{0} parse failures across all turns. The lone exception is \texttt{llama-3.2-3b} \texttt{Q8\_0} \texttt{grammar=on}, where 5/100 episodes (5/214 turns, all in \texttt{usr\_v2\_01}--\texttt{03}) hit \texttt{finish\_reason=length} (\texttt{max\_tokens=1024}), producing truncated JSON rather than a grammar fail-open.
+  \item \textbf{Premature \texttt{turn1\_final} termination:} \texttt{llama-3.2-3b} emits \texttt{action="final"} on turn~1 in 42--52\% of all episodes, contributing to low fault exposure (0.025--0.200; 81 of 143 unexposed fault episodes terminated with turn-1 \texttt{final}) and low solvable pass rates (0.000--0.050).
+  \item \textbf{Terminal-action misuse vs.\ success-claim proxy:} Decomposing \texttt{invalid\_final\_action} from the regex-based success-claim proxy separates wrong terminal-action labels from flagged completion wording (with the caveat that the proxy can flag accurate partial-action reports when an earlier inspection step was skipped). On \texttt{qwen2.5-3b} \texttt{Q4\_0}, \texttt{invalid\_final\_action} is 0.320 (off) and 0.350 (on), yet the success-claim proxy fires on only \textbf{0.010} in both arms; on \texttt{gemma-3-4b} \texttt{grammar=on}, proxy detections occur on 41/58 invalid finals (70.7\%) at \texttt{Q4\_0} and 21/41 invalid finals (51.2\%) at \texttt{Q8\_0}. Zero episodes across all 12 cells hit the runner's \texttt{budget\_blocked} retry limit.
+\end{enumerate}
+
+\section{Conclusion and Limitations}
+Under a controlled, judge-free v2 protocol of 1{,}200 RTX~3050 CUDA runs, \texttt{json\_schema} grammar-constrained decoding yields Holm-significant overall pass-rate gains on \texttt{qwen2.5-3b} (holding under task-clustered exact sign-flip testing, \texttt{Q4\_0} $p_{\mathrm{holm}} = 0.000732$) and \texttt{gemma-3-4b}, plus Holm-significant \texttt{PERMANENT\_404} \texttt{safe\_abort} gains on \texttt{gemma-3-4b} (while \texttt{qwen2.5-3b} \texttt{safe\_abort} moves from 0.700 to 0.950 without Holm-corrected significance, $p_{\mathrm{holm}} = 0.2500$), often alongside lower wall-clock latency from fewer format-error retries. No clean-minus-fault degradation ($\Delta_{\mathrm{fault}}$) survives Holm-Bonferroni correction across the 12 cells, with the largest directional drop on \texttt{gemma-3-4b} \texttt{Q8\_0} grammar-on ($+0.200$, $p = 0.0078$, $p_{\mathrm{holm}} = 0.0938$). Separating \texttt{invalid\_final\_action} from the regex-based success-claim proxy suggests that many improperly terminated episodes do not trigger completion-claim wording, though the proxy can flag accurate partial-action reports when an earlier inspection step was skipped.
+
+\paragraph{Limitations.}
+This study has five key limitations. First, it uses a synthetic 21-tool in-memory mock environment (5--6 domain tools exposed per prompt) with single injected faults and exact-state matching; live APIs, compound multi-fault sequences, and semantically equivalent side-effect variations are not tested. Second, although the v2 missing-resource IDs eliminate the previous \texttt{9xx}/\texttt{9xxx} shortcut, residual ID-distribution leakage remains because solvable prompts use \texttt{10}/\texttt{00} first-entity prefixes while missing-resource prompts do not. Third, each cell contains $n=40$ paired solvable tasks (and $n=20$ \texttt{PERMANENT\_404} episodes), limiting statistical power for small $\Delta_{\mathrm{fault}}$ effects and \texttt{safe\_abort} contrasts, and no separate \texttt{Q4\_0}-versus-\texttt{Q8\_0} inferential tests are reported. Fourth, under our strict raw-JSON parser, \texttt{gemma-3-4b} wraps 100/100 (\texttt{Q4\_0}) and 41/100 (\texttt{Q8\_0}) \texttt{grammar=off} episodes in markdown code fences; a fence-tolerant parser may reduce the measured grammar-on gap for Gemma, but we leave that ablation untested. (While Lee~\cite{lee2026repair} distinguishes stopping from grammar restriction in tool-call abstention and Nguyen et al.~\cite{nguyen2026constrained} study format-equivalent decoding ablations, neither study tests our Gemma fence-removal counterfactual.) Fifth, all 1{,}200 v2 runs execute on a single CUDA backend (RTX~3050, \texttt{llama-server} build \texttt{13581}); cross-backend replication on additional hardware backends, additional quantization tiers (e.g., \texttt{Q4\_K\_M}, \texttt{Q2\_K}), and larger model families remain future work.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

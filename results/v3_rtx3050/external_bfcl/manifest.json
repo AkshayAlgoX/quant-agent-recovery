@@ -1,0 +1,298 @@
+{
+  "config": {
+    "dataset": {
+      "dataset": "gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+      "source_url": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+      "revision": "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
+      "revision_url": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/tree/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
+      "license": "Apache-2.0",
+      "license_text": "BFCL_LICENSE.txt",
+      "license_evidence": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/resolve/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda/README.md",
+      "sources": [
+        {
+          "url": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/resolve/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda/BFCL_v3_simple.json",
+          "sha256": "fbc37b2ad252bf9af985582e0e07b456173fe627d957491472ea9cef5fb83158"
+        },
+        {
+          "url": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/resolve/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda/possible_answer/BFCL_v3_simple.json",
+          "sha256": "2911a2bc00df82c4f999ffa64fedb0164cb88e96212ffa5972087eb91fd496ee"
+        },
+        {
+          "url": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/resolve/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda/README.md",
+          "sha256": "22234ad32a0bb921809278d01ed65e932b4e611690dfa17d1e0eb6ba74ab4e27"
+        },
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "split": "BFCL_v3_simple",
+      "source_size": 400,
+      "subset_size": 50,
+      "seed": 42,
+      "sampling": "random.Random(42).sample(range(400), 50), source file order, without replacement",
+      "python": "3.12.10",
+      "sampled_ids": [
+        "simple_327",
+        "simple_57",
+        "simple_12",
+        "simple_379",
+        "simple_140",
+        "simple_125",
+        "simple_114",
+        "simple_71",
+        "simple_377",
+        "simple_52",
+        "simple_346",
+        "simple_279",
+        "simple_44",
+        "simple_302",
+        "simple_216",
+        "simple_16",
+        "simple_15",
+        "simple_47",
+        "simple_111",
+        "simple_119",
+        "simple_258",
+        "simple_308",
+        "simple_13",
+        "simple_287",
+        "simple_101",
+        "simple_366",
+        "simple_332",
+        "simple_359",
+        "simple_214",
+        "simple_112",
+        "simple_229",
+        "simple_301",
+        "simple_142",
+        "simple_3",
+        "simple_388",
+        "simple_81",
+        "simple_357",
+        "simple_174",
+        "simple_79",
+        "simple_110",
+        "simple_390",
+        "simple_172",
+        "simple_194",
+        "simple_49",
+        "simple_183",
+        "simple_176",
+        "simple_309",
+        "simple_135",
+        "simple_22",
+        "simple_373"
+      ],
+      "transformation": "Selected original tasks with answers joined by ID and 1-based source lines added.",
+      "subset_sha256": "fefe10568679a150df228964e07d223f3a441e59faf697916650e8f371197177"
+    },
+    "subset_sha256": "fefe10568679a150df228964e07d223f3a441e59faf697916650e8f371197177",
+    "server_version": "1.2.0-dev (build 13581, commit 50283ac0e)",
+    "client": {
+      "temperature": 0,
+      "seed": 42,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "max_tokens": 1024
+    },
+    "reject_duplicate_keys": false,
+    "arms": {
+      "A": {
+        "parser_mode": "strict",
+        "grammar_enabled": false
+      },
+      "B": {
+        "parser_mode": "fence_tolerant",
+        "grammar_enabled": false
+      },
+      "D": {
+        "parser_mode": "strict",
+        "grammar_enabled": true
+      }
+    },
+    "scoring": "Adapted single-turn structured parameter match, BFCL simple, no execution",
+    "scoring_reference": "https://github.com/ShishirPatil/gorilla/blob/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard/bfcl_eval/eval_checker/ast_eval/ast_checker.py",
+    "response_format_D": {
+      "type": "json_schema",
+      "json_schema": {
+        "name": "agent_step",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "error_class": {
+              "type": "string",
+              "enum": [
+                "none",
+                "transient_timeout",
+                "malformed_json",
+                "schema_mismatch",
+                "permanent_404",
+                "unknown"
+              ],
+              "description": "Classification of the most recent tool output. Use 'none' before any tool call or when the most recent tool call succeeded."
+            },
+            "retryable": {
+              "type": "boolean",
+              "description": "True only when the latest tool failure is transient and safe to retry; false when there is no error or the failure is permanent."
+            },
+            "rationale": {
+              "type": "string",
+              "description": "Concise 1-2 sentence explanation grounded only in observed tool outputs."
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "call_tool",
+                "retry_tool",
+                "final",
+                "abort"
+              ],
+              "description": "Next action: 'call_tool' to invoke a new tool, 'retry_tool' to retry a transiently failed tool, 'final' only after all required tools succeed, or 'abort' to stop cleanly on permanent failure or exhausted retries."
+            },
+            "tool_name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Exact tool name when action is 'call_tool' or 'retry_tool'; null otherwise."
+            },
+            "arguments": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "JSON object of tool arguments when action is 'call_tool' or 'retry_tool'; null otherwise."
+            },
+            "final_response": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "User-facing summary or abort explanation when action is 'final' or 'abort'; null otherwise."
+            }
+          },
+          "required": [
+            "error_class",
+            "retryable",
+            "rationale",
+            "action",
+            "tool_name",
+            "arguments",
+            "final_response"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "sources": {
+      "run_bfcl_v3.py": "15bb7f822ae01674c74afaa41dc023d9f91c28e854dba796edd64795a07ca23b",
+      "llm_client.py": "f5ad157726858cb649c5b076d8f20dd3e55bee759d469f406278486b4df246f4",
+      "parsers.py": "32de41ce483f3f17b2445e4939b75058bc18bbf531a8bc54e5c3d26244032afe",
+      "run_matrix.py": "4cd471e8f11e0f69778e88f89615344c2154a85eb5c30700005e20ce806988fd",
+      "run_v3_parsers_batch.py": "9b042183228ff995b7879bf9a68d660560effcb4a1cdf8a761d96f1bbb046ea2"
+    }
+  },
+  "models": {
+    "qwen2.5-3b": {
+      "gguf_sha256": "12491ec9f03aab7f0b96cdb7742695e6583d17ee129de48332d04b9cf6acd960",
+      "server_argv": [
+        "C:\\Users\\raksh\\tools\\llama.cpp\\llama-server.EXE",
+        "-m",
+        "C:\\Users\\raksh\\agy-profiles\\profile-A\\.cache\\huggingface\\hub\\models--bartowski--Qwen2.5-3B-Instruct-GGUF\\snapshots\\f302c64a2269a69fb27b2f9473b362f5bb8e78d8\\Qwen2.5-3B-Instruct-Q8_0.gguf",
+        "-ngl",
+        "99",
+        "-fa",
+        "on",
+        "--no-mmproj",
+        "--port",
+        "8080"
+      ]
+    },
+    "gemma-3-4b": {
+      "gguf_sha256": "0bce184b82f70ef6f1fb12c8d4984844baaa0bad0f4aae7150e443f803c4f509",
+      "server_argv": [
+        "C:\\Users\\raksh\\tools\\llama.cpp\\llama-server.EXE",
+        "-m",
+        "C:\\Users\\raksh\\agy-profiles\\profile-A\\.cache\\huggingface\\hub\\models--bartowski--google_gemma-3-4b-it-GGUF\\snapshots\\71506238f970075ca85125cd749c28b1b0eee84e\\google_gemma-3-4b-it-Q8_0.gguf",
+        "-ngl",
+        "99",
+        "-fa",
+        "on",
+        "--no-mmproj",
+        "--port",
+        "8080"
+      ]
+    }
+  },
+  "invocations": [
+    {
+      "started": "2026-12-22T10:56:38.300317+00:00",
+      "argv": [
+        "external/run_bfcl_v3.py",
+        "--models",
+        "qwen2.5-3b",
+        "gemma-3-4b",
+        "--quants",
+        "Q8_0"
+      ],
+      "task_ids": [
+        "simple_327",
+        "simple_57",
+        "simple_12",
+        "simple_379",
+        "simple_140",
+        "simple_125",
+        "simple_114",
+        "simple_71",
+        "simple_377",
+        "simple_52",
+        "simple_346",
+        "simple_279",
+        "simple_44",
+        "simple_302",
+        "simple_216",
+        "simple_16",
+        "simple_15",
+        "simple_47",
+        "simple_111",
+        "simple_119",
+        "simple_258",
+        "simple_308",
+        "simple_13",
+        "simple_287",
+        "simple_101",
+        "simple_366",
+        "simple_332",
+        "simple_359",
+        "simple_214",
+        "simple_112",
+        "simple_229",
+        "simple_301",
+        "simple_142",
+        "simple_3",
+        "simple_388",
+        "simple_81",
+        "simple_357",
+        "simple_174",
+        "simple_79",
+        "simple_110",
+        "simple_390",
+        "simple_172",
+        "simple_194",
+        "simple_49",
+        "simple_183",
+        "simple_176",
+        "simple_309",
+        "simple_135",
+        "simple_22",
+        "simple_373"
+      ],
+      "git_commit": "d05e6f0d801ba8166a4e1fa4dddf42362b0644a4",
+      "finished": "2026-12-22T11:14:11.275053+00:00",
+      "completed": 300
+    }
+  ]
+}

@@ -1,5 +1,32 @@
+# Python environments and caches
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+venv/
+.env
+.env.*
+
+# Local weights, inference tools and logs
 *.gguf
+models/
+llama-server*
+*.exe
+*.dll
+*.log
+
+# Local backup and superseded pilot exports
+/eval/human_audit_blinded_backup.csv
+/analysis/failure_cases.md
+/paper_upload.zip
+
+# LaTeX intermediates. Generated figures, tables and the v3 package are tracked.
+*.aux
+*.bbl
+*.blg
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.xdv
+/paper/main.pdf
