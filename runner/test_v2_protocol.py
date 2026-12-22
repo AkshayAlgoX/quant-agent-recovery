@@ -407,5 +407,5 @@ def test_identical_prompt_parser_feedback_and_retry_budget_across_grammar() -> N
 
 
 def test_v2_batch_matrix_sizes() -> None:
-    assert len(build_rtx3050_jobs()) == 6   # 600 runs
+    assert len(build_rtx3050_jobs()) == 12  # 1,200 runs (Q4_0 + Q8_0)
     assert len(build_m4_jobs()) == 12       # 1,200 runs

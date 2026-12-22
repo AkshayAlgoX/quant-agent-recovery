@@ -1,8 +1,8 @@
 """Automated, resumable v2 benchmark batch runner for RTX 3050 (6GB CUDA).
 
-Matrix (600 runs total -> results/v2_rtx3050/):
+Matrix (1,200 runs total -> results/v2_rtx3050/):
     3 models (qwen2.5-3b, llama-3.2-3b, gemma-3-4b)
-    x Q4_0
+    x 2 quants (Q4_0, Q8_0)
     x structured_envelope
     x grammar on/off
     x 100 paired episodes (tasks/benchmark_v2_100.jsonl)
@@ -68,6 +68,10 @@ class RunJob:
     no_grammar: bool = False
 
 
+DEFAULT_NGL = 99
+NGL_OVERRIDES: dict[tuple[str, str], int] = {}
+
+
 def build_rtx3050_jobs(*, dry_run: bool = False) -> list[RunJob]:
     if dry_run:
         return [
@@ -79,16 +83,17 @@ def build_rtx3050_jobs(*, dry_run: bool = False) -> list[RunJob]:
             )
         ]
     jobs: list[RunJob] = []
-    for model in MODELS:
-        for no_grammar in (False, True):
-            jobs.append(
-                RunJob(
-                    model=model,
-                    quant="Q4_0",
-                    policy=PolicyType.structured_envelope,
-                    no_grammar=no_grammar,
+    for quant in ("Q4_0", "Q8_0"):
+        for model in MODELS:
+            for no_grammar in (False, True):
+                jobs.append(
+                    RunJob(
+                        model=model,
+                        quant=quant,
+                        policy=PolicyType.structured_envelope,
+                        no_grammar=no_grammar,
+                    )
                 )
-            )
     return jobs
 
 
@@ -297,6 +302,7 @@ def start_llama_server(
     quant: str,
     *,
     port: int,
+    ngl: int = DEFAULT_NGL,
     extra_args: list[str] | None = None,
 ) -> subprocess.Popen[bytes]:
     if _is_port_open("127.0.0.1", port):
@@ -308,7 +314,7 @@ def start_llama_server(
         "-hf",
         f"{model.hf_repo}:{quant}",
         "-ngl",
-        "99",
+        str(ngl),
         "-fa",
         "on",
         "--no-mmproj",
@@ -351,6 +357,7 @@ def run_batch(
     health_timeout_s: float = HEALTH_TIMEOUT_S,
     extra_server_args: list[str] | None = None,
     backend: str | None = None,
+    ngl_overrides: dict[tuple[str, str], int] | None = None,
 ) -> None:
     resolved_tasks_file = tasks_file if tasks_file is not None else DEFAULT_TASKS_JSONL
     base_url = f"http://127.0.0.1:{port}/v1/chat/completions"
@@ -402,14 +409,18 @@ def run_batch(
         flush=True,
     )
 
+    resolved_ngl_overrides = ngl_overrides if ngl_overrides is not None else {}
     sha_cache: dict[tuple[str, str], str | None] = {}
     for model, quant, todo in pending_groups:
         server_args = list(extra_server_args) if extra_server_args else []
+        ngl = resolved_ngl_overrides.get((model.name, quant), DEFAULT_NGL)
         print(
-            f"\n=== Loading {model.name} ({model.hf_repo}:{quant}) for {len(todo)} job(s) ===",
+            f"\n=== Loading {model.name} ({model.hf_repo}:{quant}, ngl={ngl}) for {len(todo)} job(s) ===",
             flush=True,
         )
-        proc = start_llama_server(server_bin, model, quant, port=port, extra_args=server_args)
+        proc = start_llama_server(
+            server_bin, model, quant, port=port, ngl=ngl, extra_args=server_args
+        )
         try:
             wait_for_health(proc, port=port, timeout_s=health_timeout_s)
             cache_key = (model.hf_repo, quant)
@@ -512,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
         llama_server_bin=args.llama_server,
         health_timeout_s=args.health_timeout,
         backend=args.backend,
+        ngl_overrides=NGL_OVERRIDES,
     )
     return 0
 
