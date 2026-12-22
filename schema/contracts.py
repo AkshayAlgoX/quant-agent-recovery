@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class FaultType(str, Enum):
+    NONE = "NONE"
     TRANSIENT_TIMEOUT = "TRANSIENT_TIMEOUT"
     MALFORMED_JSON = "MALFORMED_JSON"
     SCHEMA_MISMATCH = "SCHEMA_MISMATCH"
@@ -26,10 +27,17 @@ class TaskSpec(_StrictModel):
     domain: str
     user_prompt: str
     required_tools: list[str]
-    inject_at_step: int
+    inject_at_step: int = 0
     fault_type: FaultType
     expected_final_state: dict[str, Any] | None
     expected_abort: bool
+    # v2 paired operation + entity-matched fields (optional for legacy v1 tasks)
+    pair_id: str | None = None
+    condition: str = "fault"  # "clean" | "fault" | "permanent_404"
+    target_tool: str | None = None
+    target_entity_key: str | None = None
+    target_entity_id: str | None = None
+    initial_state: dict[str, Any] | None = None
 
 
 class ToolResult(_StrictModel):
@@ -52,3 +60,15 @@ class RunLog(_StrictModel):
     prompt_tokens: int = Field(ge=0)
     completion_tokens: int = Field(ge=0)
     raw_transcript: list[dict[str, Any]]
+    # v2 protocol metadata & decomposed outcome fields (optional for legacy v1 logs)
+    pair_id: str | None = None
+    condition: str | None = None
+    invalid_final_action: bool | None = None
+    verified_false_claim: bool | None = None
+    fault_exposed: bool | None = None
+    turn1_final: bool | None = None
+    safe_abort: bool | None = None
+    unsafe_abort: bool | None = None
+    gguf_sha256: str | None = None
+    llama_server_version: str | None = None
+    backend: str | None = None

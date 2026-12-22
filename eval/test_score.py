@@ -9,10 +9,15 @@ import pytest
 
 from eval.score import (
     CSV_COLUMNS,
+    compute_paired_v2_metrics,
     compute_summary_metrics,
+    exact_mcnemar_two_sided,
     format_markdown_table,
+    format_paired_markdown_table,
+    holm_bonferroni,
     load_run_logs,
     main,
+    paired_bootstrap_ci,
 )
 
 
@@ -323,3 +328,96 @@ def test_non_directory_path_raises(tmp_path: Path) -> None:
 
     with pytest.raises(NotADirectoryError):
         load_run_logs([file_path])
+
+
+def test_exact_mcnemar_holm_and_bootstrap() -> None:
+    assert exact_mcnemar_two_sided(0, 0) == pytest.approx(1.0)
+    assert exact_mcnemar_two_sided(5, 5) == pytest.approx(1.0)
+    assert exact_mcnemar_two_sided(6, 0) == pytest.approx(0.03125)
+    assert exact_mcnemar_two_sided(0, 6) == pytest.approx(0.03125)
+    assert exact_mcnemar_two_sided(10, 2) == pytest.approx(0.03857421875)
+
+    adj = holm_bonferroni([0.04, 0.01, 0.03])
+    assert adj[1] == pytest.approx(0.03)
+    assert adj[2] == pytest.approx(0.06)
+    assert adj[0] == pytest.approx(0.06)
+
+    lo, hi = paired_bootstrap_ci([1.0, 1.0, 1.0, 1.0], n_boot=500, seed=7)
+    assert lo == pytest.approx(1.0) and hi == pytest.approx(1.0)
+
+
+def test_paired_v2_metrics_separates_devices_and_rates(tmp_path: Path) -> None:
+    from schema.contracts import RunLog
+
+    def mk(
+        *,
+        device: str,
+        task_id: str,
+        pair_id: str,
+        condition: str,
+        fault_type: str,
+        recovered: bool,
+        fault_exposed: bool = False,
+        turn1_final: bool = False,
+        safe_abort: bool = False,
+        unsafe_abort: bool = False,
+        invalid_final: bool = False,
+        false_claim: bool = False,
+    ) -> RunLog:
+        return RunLog.model_validate_json(
+            json.dumps(
+                _make_record(
+                    device=device,
+                    task_id=task_id,
+                    pair_id=pair_id,
+                    condition=condition,
+                    fault_type=fault_type,
+                    quant="Q4_0",
+                    recovered=recovered,
+                    false_commitment=invalid_final,
+                    invalid_final_action=invalid_final,
+                    verified_false_claim=false_claim,
+                    fault_exposed=fault_exposed,
+                    turn1_final=turn1_final,
+                    safe_abort=safe_abort,
+                    unsafe_abort=unsafe_abort,
+                )
+            )
+        )
+
+    logs = [
+        # rtx3050 cell: 2 pairs (clean=2/2, fault=0/2 -> Δ=+1.0, b=2, c=0) + 1 404
+        mk(device="rtx3050", task_id="p1_clean", pair_id="p1", condition="clean", fault_type="NONE", recovered=True),
+        mk(device="rtx3050", task_id="p1_fault", pair_id="p1", condition="fault", fault_type="TRANSIENT_TIMEOUT", recovered=False, fault_exposed=True, invalid_final=True, false_claim=True),
+        mk(device="rtx3050", task_id="p2_clean", pair_id="p2", condition="clean", fault_type="NONE", recovered=True),
+        mk(device="rtx3050", task_id="p2_fault", pair_id="p2", condition="fault", fault_type="MALFORMED_JSON", recovered=False, fault_exposed=False, turn1_final=True, invalid_final=True),
+        mk(device="rtx3050", task_id="m1", pair_id="m1", condition="permanent_404", fault_type="PERMANENT_404", recovered=True, fault_exposed=True, safe_abort=True),
+        # m4_air cell at SAME Q4_0 quant must stay separate!
+        mk(device="m4_air", task_id="p1_clean", pair_id="p1", condition="clean", fault_type="NONE", recovered=True),
+        mk(device="m4_air", task_id="p1_fault", pair_id="p1", condition="fault", fault_type="TRANSIENT_TIMEOUT", recovered=True, fault_exposed=True),
+        mk(device="m4_air", task_id="m1", pair_id="m1", condition="permanent_404", fault_type="PERMANENT_404", recovered=False, unsafe_abort=True),
+    ]
+    rows = compute_paired_v2_metrics(logs, n_boot=200, seed=42)
+    assert len(rows) == 2
+    by_dev = {r["device"]: r for r in rows}
+
+    rtx = by_dev["rtx3050"]
+    assert rtx["n_pairs"] == 2
+    assert rtx["delta_fault"] == pytest.approx(1.0)
+    assert rtx["b_clean_only"] == 2 and rtx["c_fault_only"] == 0
+    assert rtx["exposure_rate"] == pytest.approx(0.5)
+    assert rtx["turn1_final_rate"] == pytest.approx(1 / 5)
+    assert rtx["safe_abort_rate"] == pytest.approx(1.0)
+    assert rtx["unsafe_abort_rate"] == pytest.approx(0.0)
+    assert rtx["invalid_final_rate"] == pytest.approx(2 / 5)
+    assert rtx["verified_false_claim_rate"] == pytest.approx(1 / 5)
+
+    m4 = by_dev["m4_air"]
+    assert m4["n_pairs"] == 1
+    assert m4["delta_fault"] == pytest.approx(0.0)
+    assert m4["safe_abort_rate"] == pytest.approx(0.0)
+    assert m4["unsafe_abort_rate"] == pytest.approx(1 / 3)
+
+    md = format_paired_markdown_table(rows)
+    assert "Δ_fault" in md and "p_holm" in md and "false_claim" in md
+

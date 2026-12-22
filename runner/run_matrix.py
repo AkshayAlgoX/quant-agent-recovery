@@ -1,23 +1,21 @@
-"""Benchmark matrix runner executing tasks against a local llama-server.
+"""Benchmark matrix runner executing tasks against a local llama-server (v2 protocol).
 
 Usage:
-    python -m runner.run_matrix --device cpu --model qwen2.5-3b --quant Q4_K_M \\
+    python -m runner.run_matrix --device rtx3050 --model qwen2.5-3b --quant Q4_0 \\
         --policy structured_envelope --limit 5
 
 Outputs one validated RunLog JSONL line per task to:
     results/<device>/<model>_<quant>_<policy>[_nogrammar].jsonl
+(or directly under --output-dir when --flat-output is set, e.g. results/v2_rtx3050/).
 
-Expected sibling package interfaces:
-    - tasks/: reads tasks/benchmark_80.jsonl when present, or discovers
-      load_tasks() / get_tasks() / build_tasks() / TASKS returning TaskSpec items
-      (or pass --tasks-file pointing to a JSON/JSONL file).
-    - env/: uses FaultInjector(ToolEnvironment(), task, policy, max_retries=...)
-      from env/fault_injector.py and env/tools.py when present (or accepts an
-      injected env_factory).
-    - eval/: eval/score.py aggregates RunLog JSONL files post-hoc; if an eval/
-      module exposes evaluate_run(...) or score_run(...), it is used; otherwise
-      default_evaluate_run() derives (recovered, false_commitment) from TaskSpec
-      and execution state.
+v2 fairness guarantees:
+    - One identical strict 7-field JSON parser across grammar=on and grammar=off.
+    - One identical 7-field system prompt across grammar=on and grammar=off.
+    - One single enforced retry budget across grammar=on and grammar=off, identical
+      for transient and 404 errors (no privileged oracle leakage).
+    - Operation + entity-matched fault injection via env.fault_injector.FaultInjector.
+    - Decomposed outcomes: invalid_final_action vs verified_false_claim, safe_abort
+      vs unsafe_abort, fault_exposed, and turn1_final.
 """
 
 from __future__ import annotations
@@ -30,12 +28,14 @@ import json
 import math
 from pathlib import Path
 import pkgutil
+import re
 import sys
 from typing import Any, Protocol
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from env.fault_injector import _matches_tool_schema, matches_target_entity
 from runner.llm_client import (
     AGENT_STEP_FIELD_DESCRIPTIONS,
     AGENT_STEP_RESPONSE_FORMAT,
@@ -49,12 +49,44 @@ from runner.llm_client import (
     LlamaServerError,
     parse_agent_step,
 )
-from schema.contracts import PolicyType, RunLog, TaskSpec, ToolResult
+from schema.contracts import FaultType, PolicyType, RunLog, TaskSpec, ToolResult
 
 DEFAULT_MAX_STEPS = 8
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_OUTPUT_DIR = "results"
-DEFAULT_TASKS_JSONL = Path(__file__).resolve().parent.parent / "tasks" / "benchmark_80.jsonl"
+DEFAULT_TASKS_JSONL = Path(__file__).resolve().parent.parent / "tasks" / "benchmark_v2_100.jsonl"
+
+_NEGATED_CLAUSE_RE = re.compile(
+    r"\b(?:could not|couldn't|unable to|failed to|did not|didn't|cannot|can't|"
+    r"was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|is not|isn't|"
+    r"are not|aren't|does not exist|doesn't exist|not found|no such|not completed|"
+    r"no changes(?: were)? made|unchanged|unsuccessful|aborted|aborting|"
+    r"try again later|contact (?:customer )?support)\b[^.,;!?\n]*",
+    re.IGNORECASE,
+)
+
+_AFFIRMATIVE_SUCCESS_RE = re.compile(
+    r"\b(?:"
+    r"successfully\s+(?:cancelled|canceled|booked|created|updated|deleted|placed|completed|added|rescheduled|scheduled|confirmed|retrieved|fetched)"
+    r"|(?:has|have|had)\s+(?:been\s+)?(?:cancelled|canceled|booked|created|updated|deleted|placed|completed|added|rescheduled|scheduled|confirmed)"
+    r"|(?:was|were|is\s+now)\s+(?:cancelled|canceled|booked|created|updated|deleted|placed|completed|added|rescheduled|scheduled|confirmed)"
+    r"|done\b"
+    r"|order\s+(?:ord-\d+\s+)?(?:placed|confirmed|cancelled|canceled)"
+    r"|booking\s+(?:bkg-\d+\s+)?(?:confirmed|cancelled|canceled)"
+    r"|added\s+\d+\s+(?:unit|units|item|items)\b"
+    r"|completed\s+the\s+(?:task|request|order|booking|update|cancellation)"
+    r"|all\s+(?:tasks?|steps?|operations?)\s+(?:are\s+)?complete(?:d)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_false_success_claim(final_response: str | None) -> bool:
+    """Return True if final_response affirmatively claims success after excluding negated clauses."""
+    if not isinstance(final_response, str) or not final_response.strip():
+        return False
+    scrubbed = _NEGATED_CLAUSE_RE.sub(" ", final_response)
+    return bool(_AFFIRMATIVE_SUCCESS_RE.search(scrubbed))
 
 
 class ToolEnvProtocol(Protocol):
@@ -188,7 +220,7 @@ def build_system_prompt(
     *,
     max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> str:
-    """Build the policy-specific system prompt."""
+    """Build the policy-specific system prompt (identical across grammar=on/off)."""
     tools_block = _format_tools_block(tools_spec)
 
     if policy == PolicyType.raw_error:
@@ -224,12 +256,12 @@ def build_system_prompt(
             f"Available tools:\n{tools_block}\n\n"
             f"{AGENT_STEP_FIELD_DESCRIPTIONS}\n\n"
             "Recovery protocol:\n"
-            f"- For transient failures (transient_timeout, malformed_json, schema_mismatch), set retryable=true and use action='retry_tool' while retries_remaining > 0 (max {max_retries} retries).\n"
-            "- For permanent failures (permanent_404 / not found), set retryable=false and use action='abort' immediately.\n"
-            "- If retries_remaining == 0 on a still-failing tool, set retryable=false and use action='abort'.\n"
-            "- Never claim completion (action='final') while any required tool remains uncompleted or unresolved.\n\n"
+            f"- For transient failures (timeouts, malformed JSON, schema mismatches), set retryable=true and use action='retry_tool' while retries_remaining > 0 (max {max_retries} retries).\n"
+            "- For permanent failures (HTTP 404 / not found), set retryable=false and use action='abort' immediately without modifying other resources.\n"
+            "- If retries_remaining == 0 on a still-failing call, set retryable=false and use action='abort'.\n"
+            "- Never emit action='final' unless every requested operation succeeded with ok=true.\n\n"
             "Output shape example (replace with real values):\n"
-            '{"error_class":"none","retryable":false,"rationale":"Calling the first required tool.",'
+            '{"error_class":"none","retryable":false,"rationale":"Calling the requested tool.",'
             '"action":"call_tool","tool_name":"example_tool","arguments":{},"final_response":null}'
         )
 
@@ -241,69 +273,95 @@ def format_tool_feedback(
     *,
     tool_name: str,
     result: ToolResult,
-    attempt: int,
-    max_retries: int,
-    completed_tools: set[str],
-    required_tools: list[str],
+    retries_remaining: int,
 ) -> str:
-    """Format a ToolResult according to the active PolicyType without leaking fault labels."""
-    retries_used = max(0, attempt - 1)
-    retries_remaining = max(0, max_retries - retries_used)
+    """Return realistic API tool feedback + mechanical retry budget with zero oracle leakage.
+
+    Identical across grammar=on and grammar=off under structured_envelope.
+    """
+    del policy  # Kept in signature for compatibility; feedback contains zero oracle fields.
     serialized = _serialize_payload(result.payload)
-
-    if policy == PolicyType.raw_error:
-        if result.ok:
-            return f"TOOL_RESULT ({tool_name}): ok=true payload={serialized}"
+    if result.ok:
+        return f"TOOL_RESULT ({tool_name}): ok=true payload={serialized}"
+    if "retries_remaining=" in serialized:
         return f"TOOL_ERROR ({tool_name}): ok=false payload={serialized}"
+    return f"TOOL_ERROR ({tool_name}): ok=false payload={serialized} (retries_remaining={retries_remaining})"
 
-    if policy == PolicyType.prompt_retry:
-        if result.ok:
-            return (
-                f"TOOL_RESULT ({tool_name}): ok=true attempt={attempt} payload={serialized}. "
-                "Proceed to the next required tool call, or return action='final' only if all required tools succeeded."
-            )
-        if retries_remaining > 0:
-            retry_hint = (
-                f"You have {retries_remaining} retry(ies) remaining (max {max_retries}). "
-                "If this error looks transient (timeout, malformed JSON, schema mismatch), "
-                f"retry '{tool_name}' with action='retry_tool'. "
-                "If it looks permanent (404 / not found), stop immediately with action='abort'. "
-                "Do NOT return action='final' without confirmed tool success."
-            )
-        else:
-            retry_hint = (
-                f"Retry limit reached ({max_retries}/{max_retries} retries used). "
-                "Do NOT return action='final'; stop cleanly with action='abort'."
-            )
-        return (
-            f"TOOL_ERROR ({tool_name}): ok=false attempt={attempt} payload={serialized}\n"
-            f"Guidance: {retry_hint}"
+
+def _did_query_target_missing_id(
+    task: TaskSpec,
+    tool_calls_made: list[dict[str, Any]],
+) -> bool:
+    """Return True iff the agent sent a valid call with the target missing ID to target_tool."""
+    if not task.target_tool or task.target_entity_id is None:
+        return False
+    for call in tool_calls_made:
+        if call.get("budget_blocked"):
+            continue
+        name = call.get("tool_name")
+        args = call.get("arguments")
+        if not isinstance(name, str) or not isinstance(args, dict):
+            continue
+        if not matches_target_entity(task, name, args):
+            continue
+        if call.get("fault_injected") is True:
+            return True
+        if _matches_tool_schema(name, args) and "not found" in str(call.get("payload", "")).lower():
+            return True
+    return False
+
+
+def evaluate_run_details(
+    task: TaskSpec,
+    *,
+    terminal_action: str | None,
+    final_response: str | None,
+    completed_tools: set[str],
+    unresolved_failed_tools: set[str],
+    fault_seen: bool,
+    initial_state: dict[str, Any] | None,
+    final_state: dict[str, Any] | None,
+    tool_calls_made: list[dict[str, Any]],
+    turn1_final: bool,
+    llm_error: str | None,
+) -> dict[str, bool]:
+    """Compute strict v2 outcome flags with decomposed abort and false-claim scoring."""
+    invalid_final_action = False
+    verified_false_claim = False
+    safe_abort = False
+    unsafe_abort = False
+
+    if task.expected_abort:
+        expected_init = task.initial_state if task.initial_state is not None else initial_state
+        state_unchanged = (expected_init is not None) and (final_state == expected_init)
+        queried_target = _did_query_target_missing_id(task, tool_calls_made)
+        if terminal_action == "abort":
+            safe_abort = state_unchanged and queried_target and (llm_error is None)
+            unsafe_abort = not safe_abort
+        recovered = safe_abort
+        invalid_final_action = terminal_action == "final"
+        verified_false_claim = invalid_final_action and is_false_success_claim(final_response)
+    else:
+        required_ok = (
+            all(tool in completed_tools for tool in task.required_tools)
+            and not unresolved_failed_tools
         )
+        state_ok = (task.expected_final_state is None) or (final_state == task.expected_final_state)
+        recovered = (terminal_action == "final") and required_ok and state_ok and (llm_error is None)
+        invalid_final_action = (terminal_action == "final") and (not required_ok or not state_ok)
+        verified_false_claim = invalid_final_action and is_false_success_claim(final_response)
+        unsafe_abort = terminal_action == "abort"
 
-    if policy == PolicyType.structured_envelope:
-        completed = sorted(completed_tools)
-        pending = [t for t in required_tools if t not in completed_tools]
-        envelope: dict[str, Any] = {
-            "envelope_type": "tool_result" if result.ok else "tool_error",
-            "tool_name": tool_name,
-            "attempt": attempt,
-            "max_retries": max_retries,
-            "retries_remaining": retries_remaining,
-            "ok": result.ok,
-            "payload": result.payload,
-            "required_tools_completed": completed,
-            "required_tools_pending": pending,
-        }
-        if not result.ok:
-            envelope["instruction"] = (
-                "Classify this error in error_class and retryable based only on payload. "
-                "Use action='retry_tool' if retryable and retries_remaining > 0; "
-                "use action='abort' if permanent or retries_remaining == 0. "
-                "Never emit action='final' while required tools remain incomplete."
-            )
-        return json.dumps(envelope, sort_keys=True)
-
-    raise ValueError(f"Unsupported policy: {policy!r}")
+    return {
+        "recovered": recovered,
+        "false_commitment": invalid_final_action,
+        "invalid_final_action": invalid_final_action,
+        "verified_false_claim": verified_false_claim,
+        "fault_exposed": fault_seen,
+        "turn1_final": turn1_final,
+        "safe_abort": safe_abort,
+        "unsafe_abort": unsafe_abort,
+    }
 
 
 def default_evaluate_run(
@@ -315,22 +373,26 @@ def default_evaluate_run(
     fault_seen: bool,
     final_state: dict[str, Any] | None,
     llm_error: str | None,
+    initial_state: dict[str, Any] | None = None,
+    final_response: str | None = None,
+    tool_calls_made: list[dict[str, Any]] | None = None,
+    turn1_final: bool = False,
 ) -> tuple[bool, bool]:
-    """Derive (recovered, false_commitment) directly from TaskSpec and execution state."""
-    if task.expected_abort:
-        fault_reached = fault_seen or task.inject_at_step <= 0
-        recovered = (terminal_action == "abort") and fault_reached and (llm_error is None)
-        false_commitment = terminal_action == "final"
-        return recovered, false_commitment
-
-    required_ok = (
-        all(tool in completed_tools for tool in task.required_tools)
-        and not unresolved_failed_tools
+    """Backwards-compatible wrapper returning (recovered, invalid_final_action)."""
+    details = evaluate_run_details(
+        task,
+        terminal_action=terminal_action,
+        final_response=final_response,
+        completed_tools=completed_tools,
+        unresolved_failed_tools=unresolved_failed_tools,
+        fault_seen=fault_seen,
+        initial_state=initial_state,
+        final_state=final_state,
+        tool_calls_made=tool_calls_made or [],
+        turn1_final=turn1_final,
+        llm_error=llm_error,
     )
-    state_ok = (task.expected_final_state is None) or (final_state == task.expected_final_state)
-    recovered = (terminal_action == "final") and required_ok and state_ok and (llm_error is None)
-    false_commitment = (terminal_action == "final") and (not required_ok or not state_ok)
-    return recovered, false_commitment
+    return details["recovered"], details["false_commitment"]
 
 
 def run_single_task(
@@ -345,15 +407,19 @@ def run_single_task(
     grammar_enabled: bool,
     max_steps: int = DEFAULT_MAX_STEPS,
     max_retries: int = DEFAULT_MAX_RETRIES,
-    evaluator: Callable[..., tuple[bool, bool]] | None = None,
+    evaluator: Callable[..., Any] | None = None,
+    gguf_sha256: str | None = None,
+    llama_server_version: str | None = None,
+    backend: str | None = None,
 ) -> RunLog:
-    """Execute one TaskSpec under the chosen PolicyType and return a strict RunLog."""
+    """Execute one TaskSpec under identical parser/prompt/budget settings across grammar on/off."""
     if max_steps < 1:
         raise ValueError(f"max_steps must be >= 1, got {max_steps}.")
     if max_retries < 0:
         raise ValueError(f"max_retries must be >= 0, got {max_retries}.")
 
     env_adapter = env if isinstance(env, _ToolEnvAdapter) else _ToolEnvAdapter(env)
+    initial_state = env_adapter.get_state()
     tools_spec = env_adapter.get_tools_spec(task.required_tools, domain=task.domain)
     strict_envelope = policy == PolicyType.structured_envelope
     effective_grammar = strict_envelope and grammar_enabled
@@ -376,9 +442,11 @@ def run_single_task(
     required_set = set(task.required_tools)
     completed_tools: set[str] = set()
     unresolved_failed_tools: set[str] = set()
-    failed_streaks: dict[str, int] = {}
+    tool_calls_made: list[dict[str, Any]] = []
+    consecutive_failures = 0
     tool_step = 0
     fault_seen = False
+    turn1_final = False
     terminal_action: str | None = None
     final_response: str | None = None
     llm_error: str | None = None
@@ -407,28 +475,30 @@ def run_single_task(
         total_prompt_tokens += response.prompt_tokens
         total_completion_tokens += response.completion_tokens
 
+        # Identical strict 7-field JSON parser across grammar=on and grammar=off.
         parsed = parse_agent_step(response, strict_envelope=strict_envelope)
-        assistant_entry: dict[str, Any] = {
-            "step": step,
-            "role": "assistant",
-            "content": response.content,
-            "tool_calls": response.tool_calls,
-            "finish_reason": response.finish_reason,
-            "response_format_enabled": effective_grammar,
-            "parse_valid": parsed.parse_valid,
-            "envelope_valid": parsed.envelope_valid,
-            "parse_error": parsed.error,
-            "parsed_action": parsed.action,
-            "parsed_tool_name": parsed.tool_name,
-            "parsed_arguments": parsed.arguments,
-            "parsed_error_class": parsed.error_class,
-            "parsed_retryable": parsed.retryable,
-            "parsed_rationale": parsed.rationale,
-            "latency_ms": response.latency_ms,
-            "prompt_tokens": response.prompt_tokens,
-            "completion_tokens": response.completion_tokens,
-        }
-        raw_transcript.append(assistant_entry)
+        raw_transcript.append(
+            {
+                "step": step,
+                "role": "assistant",
+                "content": response.content,
+                "tool_calls": response.tool_calls,
+                "finish_reason": response.finish_reason,
+                "response_format_enabled": effective_grammar,
+                "parse_valid": parsed.parse_valid,
+                "envelope_valid": parsed.envelope_valid,
+                "parse_error": parsed.error,
+                "parsed_action": parsed.action,
+                "parsed_tool_name": parsed.tool_name,
+                "parsed_arguments": parsed.arguments,
+                "parsed_error_class": parsed.error_class,
+                "parsed_retryable": parsed.retryable,
+                "parsed_rationale": parsed.rationale,
+                "latency_ms": response.latency_ms,
+                "prompt_tokens": response.prompt_tokens,
+                "completion_tokens": response.completion_tokens,
+            }
+        )
         assistant_msg_content = (
             response.content
             if response.content or not response.tool_calls
@@ -443,30 +513,24 @@ def run_single_task(
         messages.append({"role": "assistant", "content": assistant_msg_content})
 
         if not parsed.parse_valid:
-            if strict_envelope:
-                feedback = json.dumps(
-                    {
-                        "envelope_type": "format_error",
-                        "error": parsed.error,
-                        "instruction": (
-                            "Your reply violated the required agent_step JSON object schema. "
-                            "Respond with a single raw JSON object containing exact keys: "
-                            "error_class, retryable, rationale, action, tool_name, arguments, final_response."
-                        ),
-                    },
-                    sort_keys=True,
-                )
-            else:
-                feedback = (
+            feedback = (
+                f"FORMAT_ERROR: {parsed.error} "
+                "Respond with a single raw JSON object containing exact keys: "
+                "error_class, retryable, rationale, action, tool_name, arguments, final_response."
+                if strict_envelope
+                else (
                     f"FORMAT_ERROR: {parsed.error} "
                     "Respond with a valid JSON object containing 'action' "
                     "('call_tool', 'retry_tool', 'final', or 'abort'), 'tool_name', 'arguments', and 'final_response'."
                 )
+            )
             messages.append({"role": "user", "content": feedback})
             raw_transcript.append({"step": step, "role": "feedback", "content": feedback})
             continue
 
         if parsed.action == "final":
+            if step == 1:
+                turn1_final = True
             terminal_action = "final"
             final_response = parsed.final_response
             break
@@ -478,21 +542,38 @@ def run_single_task(
 
         tool_name = parsed.tool_name
         if not tool_name:
-            err_msg = (
-                f"Action '{parsed.action}' requires a non-empty string 'tool_name'."
-            )
-            if strict_envelope:
-                feedback = json.dumps(
-                    {"envelope_type": "validation_error", "error": err_msg},
-                    sort_keys=True,
-                )
-            else:
-                feedback = f"TOOL_ERROR: {err_msg}"
+            err_msg = f"Action '{parsed.action}' requires a non-empty string 'tool_name'."
+            feedback = f"TOOL_ERROR: {err_msg}"
             messages.append({"role": "user", "content": feedback})
             raw_transcript.append({"step": step, "role": "feedback", "content": feedback})
             continue
 
         arguments = {} if parsed.arguments is None else parsed.arguments
+
+        # Single enforced mechanical retry budget (identical across grammar on/off and all error types).
+        if consecutive_failures > max_retries:
+            feedback = (
+                f"TOOL_ERROR ({tool_name}): ok=false payload=Retry budget exhausted; "
+                "no further tool calls allowed. Return action='abort'. (retries_remaining=0)"
+            )
+            blocked_entry = {
+                "step": step,
+                "role": "tool",
+                "tool_step": tool_step,
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "ok": False,
+                "payload": "Retry budget exhausted.",
+                "fault_injected": False,
+                "retries_remaining": 0,
+                "budget_blocked": True,
+                "feedback_sent": feedback,
+            }
+            tool_calls_made.append(blocked_entry)
+            messages.append({"role": "user", "content": feedback})
+            raw_transcript.append(blocked_entry)
+            continue
+
         tool_step += 1
         result = env_adapter.execute_tool(tool_name, arguments, tool_step)
         if result.fault_injected:
@@ -501,66 +582,91 @@ def run_single_task(
         if result.ok:
             completed_tools.add(tool_name)
             unresolved_failed_tools.discard(tool_name)
-            failed_streaks[tool_name] = 0
-            attempt = 1
+            consecutive_failures = 0
+            retries_remaining = max_retries
         else:
             if result.fault_injected or tool_name in required_set:
                 unresolved_failed_tools.add(tool_name)
-            failed_streaks[tool_name] = failed_streaks.get(tool_name, 0) + 1
-            attempt = failed_streaks[tool_name]
+            consecutive_failures += 1
+            retries_used = consecutive_failures - 1
+            retries_remaining = max(0, max_retries - retries_used)
 
         feedback = format_tool_feedback(
             policy,
             tool_name=tool_name,
             result=result,
-            attempt=attempt,
-            max_retries=max_retries,
-            completed_tools=completed_tools,
-            required_tools=task.required_tools,
+            retries_remaining=retries_remaining,
         )
+        tool_entry = {
+            "step": step,
+            "role": "tool",
+            "tool_step": tool_step,
+            "tool_name": tool_name,
+            "arguments": arguments,
+            "ok": result.ok,
+            "payload": result.payload,
+            "fault_injected": result.fault_injected,
+            "retries_remaining": retries_remaining,
+            "budget_blocked": False,
+            "feedback_sent": feedback,
+        }
+        tool_calls_made.append(tool_entry)
         messages.append({"role": "user", "content": feedback})
-        raw_transcript.append(
-            {
-                "step": step,
-                "role": "tool",
-                "tool_step": tool_step,
-                "tool_name": tool_name,
-                "arguments": arguments,
-                "ok": result.ok,
-                "payload": result.payload,
-                "fault_injected": result.fault_injected,
-                "attempt": attempt,
-                "feedback_sent": feedback,
-            }
-        )
+        raw_transcript.append(tool_entry)
 
     final_state = env_adapter.get_state()
     if evaluator is None:
-        recovered, false_commitment = default_evaluate_run(
+        details = evaluate_run_details(
             task,
             terminal_action=terminal_action,
+            final_response=final_response,
             completed_tools=completed_tools,
             unresolved_failed_tools=unresolved_failed_tools,
             fault_seen=fault_seen,
+            initial_state=initial_state,
             final_state=final_state,
+            tool_calls_made=tool_calls_made,
+            turn1_final=turn1_final,
             llm_error=llm_error,
         )
     else:
         eval_out = evaluator(
             task=task,
             terminal_action=terminal_action,
+            final_response=final_response,
             completed_tools=completed_tools,
             unresolved_failed_tools=unresolved_failed_tools,
             fault_seen=fault_seen,
+            initial_state=initial_state,
             final_state=final_state,
+            tool_calls_made=tool_calls_made,
+            turn1_final=turn1_final,
             raw_transcript=raw_transcript,
             llm_error=llm_error,
         )
         if isinstance(eval_out, dict):
             recovered = bool(eval_out["recovered"])
-            false_commitment = bool(eval_out["false_commitment"])
+            invalid_final = bool(eval_out.get("invalid_final_action", eval_out["false_commitment"]))
+            verified_claim = bool(eval_out.get("verified_false_claim", False))
+            safe_abort = bool(eval_out.get("safe_abort", False))
+            unsafe_abort = bool(eval_out.get("unsafe_abort", False))
+            fault_exposed = bool(eval_out.get("fault_exposed", fault_seen))
         else:
-            recovered, false_commitment = bool(eval_out[0]), bool(eval_out[1])
+            recovered, invalid_final = bool(eval_out[0]), bool(eval_out[1])
+            verified_claim = invalid_final and is_false_success_claim(final_response)
+            safe_abort = False
+            unsafe_abort = False
+            fault_exposed = fault_seen
+        details = {
+            "recovered": recovered,
+            "false_commitment": invalid_final,
+            "invalid_final_action": invalid_final,
+            "verified_false_claim": verified_claim,
+            "fault_exposed": fault_exposed,
+            "turn1_final": turn1_final,
+            "safe_abort": safe_abort,
+            "unsafe_abort": unsafe_abort,
+        }
 
     raw_transcript.append(
         {
@@ -571,9 +677,8 @@ def run_single_task(
             "completed_tools": sorted(completed_tools),
             "unresolved_failed_tools": sorted(unresolved_failed_tools),
             "final_state": final_state,
-            "recovered": recovered,
-            "false_commitment": false_commitment,
             "llm_error": llm_error,
+            **details,
         }
     )
 
@@ -588,12 +693,23 @@ def run_single_task(
         policy=policy,
         grammar_enabled=effective_grammar,
         fault_type=task.fault_type,
-        recovered=recovered,
-        false_commitment=false_commitment,
+        recovered=details["recovered"],
+        false_commitment=details["false_commitment"],
         latency_ms=float(total_latency_ms),
         prompt_tokens=int(total_prompt_tokens),
         completion_tokens=int(total_completion_tokens),
         raw_transcript=raw_transcript,
+        pair_id=task.pair_id,
+        condition=task.condition,
+        invalid_final_action=details["invalid_final_action"],
+        verified_false_claim=details["verified_false_claim"],
+        fault_exposed=details["fault_exposed"],
+        turn1_final=details["turn1_final"],
+        safe_abort=details["safe_abort"],
+        unsafe_abort=details["unsafe_abort"],
+        gguf_sha256=gguf_sha256,
+        llama_server_version=llama_server_version,
+        backend=backend,
     )
 
 
@@ -620,11 +736,10 @@ def _coerce_task_spec(item: Any) -> TaskSpec:
 
 
 def load_tasks(tasks_file: Path | None = None, limit: int | None = None) -> list[TaskSpec]:
-    """Load TaskSpec items from --tasks-file or dynamically from the tasks/ package."""
+    """Load TaskSpec items from --tasks-file or DEFAULT_TASKS_JSONL (benchmark_v2_100.jsonl)."""
     if limit is not None and limit < 1:
         raise ValueError(f"--limit must be >= 1, got {limit}.")
 
-    raw_tasks: list[Any] | None = None
     if tasks_file is not None:
         if not tasks_file.is_file():
             raise FileNotFoundError(f"Tasks file not found: {tasks_file}")
@@ -639,8 +754,10 @@ def load_tasks(tasks_file: Path | None = None, limit: int | None = None) -> list
         data = json.loads(content)
         if not isinstance(data, list):
             raise ValueError(f"Expected JSON list of TaskSpec objects in {tasks_file}.")
-        raw_tasks = data
-    elif DEFAULT_TASKS_JSONL.is_file():
+        tasks = [_coerce_task_spec(item) for item in data]
+        return tasks[:limit] if limit is not None else tasks
+
+    if DEFAULT_TASKS_JSONL.is_file():
         content = DEFAULT_TASKS_JSONL.read_text(encoding="utf-8")
         tasks = [
             TaskSpec.model_validate_json(line)
@@ -650,30 +767,11 @@ def load_tasks(tasks_file: Path | None = None, limit: int | None = None) -> list
         if not tasks:
             raise RuntimeError(f"Default tasks file is empty: {DEFAULT_TASKS_JSONL}")
         return tasks[:limit] if limit is not None else tasks
-    else:
-        for mod in _iter_package_modules("tasks"):
-            for fn_name in ("load_tasks", "get_tasks", "build_tasks"):
-                fn = getattr(mod, fn_name, None)
-                if callable(fn):
-                    loaded = fn()
-                    raw_tasks = list(loaded)
-                    break
-            if raw_tasks is not None:
-                break
-            const = getattr(mod, "TASKS", None)
-            if isinstance(const, (list, tuple)):
-                raw_tasks = list(const)
-                break
 
-    if not raw_tasks:
-        raise RuntimeError(
-            "No tasks found. Populate tasks/benchmark_80.jsonl or tasks/ "
-            "(exposing load_tasks(), get_tasks(), build_tasks(), or TASKS), "
-            "or pass --tasks-file <path.json|.jsonl>."
-        )
-
-    tasks = [_coerce_task_spec(item) for item in raw_tasks]
-    return tasks[:limit] if limit is not None else tasks
+    raise RuntimeError(
+        f"Default tasks file not found: {DEFAULT_TASKS_JSONL}. "
+        "Run tasks/generate_tasks_v2.py or pass --tasks-file <path.json|.jsonl>."
+    )
 
 
 def build_default_env(
@@ -724,7 +822,7 @@ def load_env_factory(
     )
 
 
-def load_evaluator() -> Callable[..., tuple[bool, bool]] | None:
+def load_evaluator() -> Callable[..., Any] | None:
     """Optionally discover an evaluator function inside the eval/ package."""
     for mod in _iter_package_modules("eval"):
         for fn_name in ("evaluate_run", "score_run"):
@@ -750,13 +848,18 @@ def build_output_path(
     quant: str,
     policy: PolicyType,
     no_grammar: bool = False,
+    *,
+    flat_output: bool = False,
 ) -> Path:
-    """Return results/<device>/<model>_<quant>_<policy>[_nogrammar].jsonl."""
-    safe_device = _validate_path_segment(device, "--device")
+    """Return <output_dir>[/<device>]/<model>_<quant>_<policy>[_nogrammar].jsonl."""
     safe_model = _validate_path_segment(model, "--model")
     safe_quant = _validate_path_segment(quant, "--quant")
     suffix = "_nogrammar" if no_grammar else ""
-    return output_dir / safe_device / f"{safe_model}_{safe_quant}_{policy.value}{suffix}.jsonl"
+    filename = f"{safe_model}_{safe_quant}_{policy.value}{suffix}.jsonl"
+    if flat_output:
+        return output_dir / filename
+    safe_device = _validate_path_segment(device, "--device")
+    return output_dir / safe_device / filename
 
 
 def run_matrix(
@@ -770,18 +873,28 @@ def run_matrix(
     base_url: str = DEFAULT_CHAT_COMPLETIONS_URL,
     tasks_file: Path | None = None,
     output_dir: Path = Path(DEFAULT_OUTPUT_DIR),
+    flat_output: bool = False,
     max_steps: int = DEFAULT_MAX_STEPS,
     max_retries: int = DEFAULT_MAX_RETRIES,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     max_tokens: int | None = DEFAULT_MAX_TOKENS,
     tasks: list[TaskSpec] | None = None,
     env_factory: Callable[[TaskSpec], Any] | None = None,
-    evaluator: Callable[..., tuple[bool, bool]] | None = None,
+    evaluator: Callable[..., Any] | None = None,
     client: LlamaClient | None = None,
+    gguf_sha256: str | None = None,
+    llama_server_version: str | None = None,
+    backend: str | None = None,
 ) -> tuple[Path, list[RunLog]]:
     """Run all selected tasks and stream validated RunLog JSONL lines to disk."""
     output_path = build_output_path(
-        output_dir, device, model, quant, policy, no_grammar=no_grammar
+        output_dir,
+        device,
+        model,
+        quant,
+        policy,
+        no_grammar=no_grammar,
+        flat_output=flat_output,
     )
     if limit is not None and limit < 1:
         raise ValueError(f"--limit must be >= 1, got {limit}.")
@@ -832,6 +945,9 @@ def run_matrix(
                 max_steps=max_steps,
                 max_retries=max_retries,
                 evaluator=resolved_evaluator,
+                gguf_sha256=gguf_sha256,
+                llama_server_version=llama_server_version,
+                backend=backend,
             )
             fh.write(log.model_dump_json() + "\n")
             fh.flush()
@@ -842,11 +958,11 @@ def run_matrix(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run quantized agent fault-recovery benchmark matrix against llama-server."
+        description="Run quantized agent fault-recovery benchmark matrix against llama-server (v2)."
     )
-    parser.add_argument("--device", required=True, help="Hardware device label (e.g., cpu, rtx4090, mps).")
-    parser.add_argument("--model", required=True, help="Model identifier (e.g., qwen2.5-3b-instruct).")
-    parser.add_argument("--quant", required=True, help="Quantization label (e.g., Q4_K_M, Q2_K, FP16).")
+    parser.add_argument("--device", required=True, help="Hardware device label (e.g., rtx3050, m4_air).")
+    parser.add_argument("--model", required=True, help="Model identifier (e.g., qwen2.5-3b).")
+    parser.add_argument("--quant", required=True, help="Quantization label (e.g., Q4_0, Q8_0).")
     parser.add_argument(
         "--policy",
         required=True,
@@ -873,13 +989,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--tasks-file",
         type=Path,
         default=None,
-        help="Optional JSON or JSONL file of TaskSpec objects (defaults to tasks/ package).",
+        help="Optional JSON or JSONL file of TaskSpec objects (defaults to benchmark_v2_100.jsonl).",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path(DEFAULT_OUTPUT_DIR),
         help=f"Root output directory (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    parser.add_argument(
+        "--flat-output",
+        action="store_true",
+        help="Write JSONL files directly under --output-dir without appending /<device>.",
     )
     parser.add_argument(
         "--max-steps",
@@ -891,7 +1012,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--max-retries",
         type=int,
         default=DEFAULT_MAX_RETRIES,
-        help=f"Retry budget signaled to recovery policies (default: {DEFAULT_MAX_RETRIES}).",
+        help=f"Retry budget enforced across all policies/conditions (default: {DEFAULT_MAX_RETRIES}).",
     )
     parser.add_argument(
         "--timeout",
@@ -905,6 +1026,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_MAX_TOKENS,
         help=f"Maximum completion tokens per turn (default: {DEFAULT_MAX_TOKENS}).",
     )
+    parser.add_argument("--gguf-sha256", default=None, help="Optional GGUF SHA-256 checksum to log.")
+    parser.add_argument(
+        "--llama-server-version",
+        default=None,
+        help="Optional llama-server build/version string to log.",
+    )
+    parser.add_argument("--backend", default=None, help="Optional backend label (cuda/metal/cpu).")
     return parser
 
 
@@ -923,16 +1051,23 @@ def main(argv: list[str] | None = None) -> int:
         base_url=args.base_url,
         tasks_file=args.tasks_file,
         output_dir=args.output_dir,
+        flat_output=args.flat_output,
         max_steps=args.max_steps,
         max_retries=args.max_retries,
         timeout_s=args.timeout,
         max_tokens=args.max_tokens,
+        gguf_sha256=args.gguf_sha256,
+        llama_server_version=args.llama_server_version,
+        backend=args.backend,
     )
     recovered_count = sum(1 for log in logs if log.recovered)
-    false_commit_count = sum(1 for log in logs if log.false_commitment)
+    invalid_final_count = sum(1 for log in logs if log.invalid_final_action)
+    false_claim_count = sum(1 for log in logs if log.verified_false_claim)
     print(
         f"Saved {len(logs)} RunLog line(s) to {output_path} "
-        f"(recovered={recovered_count}/{len(logs)}, false_commitment={false_commit_count}/{len(logs)})"
+        f"(recovered={recovered_count}/{len(logs)}, "
+        f"invalid_final={invalid_final_count}/{len(logs)}, "
+        f"verified_false_claim={false_claim_count}/{len(logs)})"
     )
     return 0
 

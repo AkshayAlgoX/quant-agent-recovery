@@ -1,7 +1,11 @@
-"""Automated, resumable benchmark batch runner for M4 MacBook Air.
+"""Automated, resumable v2 benchmark batch runner for M4 MacBook Air (Metal).
 
-Runs Q8_0 across all 3 models and all 3 policies, plus the --no-grammar ablation
-on Q4_0 and Q8_0 for structured_envelope, writing to results/m4_air/.
+Matrix (1,200 runs total -> results/v2_m4_air/):
+    3 models (qwen2.5-3b, llama-3.2-3b, gemma-3-4b)
+    x 2 quants (Q4_0, Q8_0)
+    x structured_envelope
+    x grammar on/off
+    x 100 paired episodes (tasks/benchmark_v2_100.jsonl)
 
 Usage:
     python runner/run_m4_batch.py --dry-run
@@ -19,7 +23,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from runner.run_rtx3050_batch import (
-    ALL_POLICIES,
     DEFAULT_PORT,
     HEALTH_TIMEOUT_S,
     MODELS,
@@ -27,6 +30,8 @@ from runner.run_rtx3050_batch import (
     run_batch,
 )
 from schema.contracts import PolicyType
+
+V2_M4_OUTPUT_DIR = REPO_ROOT / "results" / "v2_m4_air"
 
 
 def build_m4_jobs(*, dry_run: bool = False) -> list[RunJob]:
@@ -41,37 +46,27 @@ def build_m4_jobs(*, dry_run: bool = False) -> list[RunJob]:
         ]
     jobs: list[RunJob] = []
     for model in MODELS:
-        # Full 3-policy matrix at Q8_0, plus --no-grammar ablation on structured_envelope.
-        for policy in ALL_POLICIES:
-            jobs.append(RunJob(model=model, quant="Q8_0", policy=policy, no_grammar=False))
-        jobs.append(
-            RunJob(
-                model=model,
-                quant="Q8_0",
-                policy=PolicyType.structured_envelope,
-                no_grammar=True,
-            )
-        )
-        # --no-grammar ablation on Q4_0 for structured_envelope.
-        jobs.append(
-            RunJob(
-                model=model,
-                quant="Q4_0",
-                policy=PolicyType.structured_envelope,
-                no_grammar=True,
-            )
-        )
+        for quant in ("Q4_0", "Q8_0"):
+            for no_grammar in (False, True):
+                jobs.append(
+                    RunJob(
+                        model=model,
+                        quant=quant,
+                        policy=PolicyType.structured_envelope,
+                        no_grammar=no_grammar,
+                    )
+                )
     return jobs
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run the full resumable M4 Air benchmark batch via llama-server."
+        description="Run the resumable v2 M4 Air benchmark batch (1,200 runs) via llama-server."
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run only qwen2.5-3b Q8_0 structured_envelope with --limit 2.",
+        help="Run only qwen2.5-3b Q8_0 structured_envelope grammar=on with --limit 2.",
     )
     parser.add_argument(
         "--port",
@@ -90,6 +85,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=HEALTH_TIMEOUT_S,
         help=f"Seconds to wait for /health (default: {HEALTH_TIMEOUT_S:.0f}).",
     )
+    parser.add_argument(
+        "--backend",
+        default=None,
+        help="Override detected backend metadata (default: auto-detect cuda/metal/cpu).",
+    )
     return parser.parse_args(argv)
 
 
@@ -100,10 +100,13 @@ def main(argv: list[str] | None = None) -> int:
     run_batch(
         device="m4_air",
         jobs=jobs,
+        output_dir=V2_M4_OUTPUT_DIR,
+        flat_output=True,
         port=args.port,
         limit=limit,
         llama_server_bin=args.llama_server,
         health_timeout_s=args.health_timeout,
+        backend=args.backend,
     )
     return 0
 

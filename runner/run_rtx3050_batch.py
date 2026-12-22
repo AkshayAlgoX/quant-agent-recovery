@@ -1,4 +1,11 @@
-"""Automated, resumable benchmark batch runner for RTX 3050 (6GB CUDA).
+"""Automated, resumable v2 benchmark batch runner for RTX 3050 (6GB CUDA).
+
+Matrix (600 runs total -> results/v2_rtx3050/):
+    3 models (qwen2.5-3b, llama-3.2-3b, gemma-3-4b)
+    x Q4_0
+    x structured_envelope
+    x grammar on/off
+    x 100 paired episodes (tasks/benchmark_v2_100.jsonl)
 
 Usage:
     python runner/run_rtx3050_batch.py --dry-run
@@ -9,6 +16,8 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -23,7 +32,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from runner.run_matrix import (
-    DEFAULT_OUTPUT_DIR,
     DEFAULT_TASKS_JSONL,
     build_output_path,
     run_matrix,
@@ -31,9 +39,10 @@ from runner.run_matrix import (
 from schema.contracts import PolicyType, RunLog
 
 DEFAULT_PORT = 8080
-EXPECTED_TASK_COUNT = 80
+EXPECTED_TASK_COUNT = 100
+V2_RTX3050_OUTPUT_DIR = REPO_ROOT / "results" / "v2_rtx3050"
 HEALTH_POLL_INTERVAL_S = 2.0
-HEALTH_TIMEOUT_S = 1800.0  # generous window for first-time HF GGUF downloads
+HEALTH_TIMEOUT_S = 1800.0
 SHUTDOWN_TIMEOUT_S = 15.0
 PORT_RELEASE_TIMEOUT_S = 15.0
 
@@ -50,18 +59,12 @@ MODELS: tuple[ModelSpec, ...] = (
     ModelSpec(name="gemma-3-4b", hf_repo="bartowski/google_gemma-3-4b-it-GGUF"),
 )
 
-ALL_POLICIES: tuple[PolicyType, ...] = (
-    PolicyType.raw_error,
-    PolicyType.prompt_retry,
-    PolicyType.structured_envelope,
-)
-
 
 @dataclass(frozen=True)
 class RunJob:
     model: ModelSpec
     quant: str
-    policy: PolicyType
+    policy: PolicyType = PolicyType.structured_envelope
     no_grammar: bool = False
 
 
@@ -70,23 +73,28 @@ def build_rtx3050_jobs(*, dry_run: bool = False) -> list[RunJob]:
         return [
             RunJob(
                 model=MODELS[0],
-                quant="Q4_K_M",
+                quant="Q4_0",
                 policy=PolicyType.structured_envelope,
                 no_grammar=False,
             )
         ]
     jobs: list[RunJob] = []
     for model in MODELS:
-        for quant in ("Q4_K_M", "Q4_0"):
-            for policy in ALL_POLICIES:
-                jobs.append(RunJob(model=model, quant=quant, policy=policy, no_grammar=False))
+        for no_grammar in (False, True):
+            jobs.append(
+                RunJob(
+                    model=model,
+                    quant="Q4_0",
+                    policy=PolicyType.structured_envelope,
+                    no_grammar=no_grammar,
+                )
+            )
     return jobs
 
 
 def _which_from_windows_registry(binary_name: str) -> str | None:
     if sys.platform != "win32":
         return None
-    import os
     import winreg
 
     reg_paths = (
@@ -129,6 +137,101 @@ def find_llama_server(explicit_path: str | None = None) -> str:
         "Could not locate llama-server on PATH or in ~/tools/llama.cpp/. "
         "Install llama.cpp or pass --llama-server <path>."
     )
+
+
+def get_llama_server_version(llama_server_bin: str) -> str:
+    """Return llama-server version/build string via --version."""
+    try:
+        proc = subprocess.run(
+            [llama_server_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+        combined = "\n".join(part.strip() for part in (proc.stdout, proc.stderr) if part.strip())
+        for line in combined.splitlines():
+            if line.lower().startswith("version:"):
+                return line.split(":", 1)[1].strip()
+        return combined.splitlines()[0].strip() if combined else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def detect_backend(llama_server_bin: str, device: str) -> str:
+    """Detect active acceleration backend (cuda, metal, or cpu)."""
+    try:
+        proc = subprocess.run(
+            [llama_server_bin, "--list-devices"],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+        output = f"{proc.stdout}\n{proc.stderr}".lower()
+        if "cuda" in output:
+            return "cuda"
+        if "metal" in output or "mtl" in output:
+            return "metal"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    dev_lower = device.lower()
+    if "rtx" in dev_lower or "cuda" in dev_lower:
+        return "cuda"
+    if "m4" in dev_lower or "metal" in dev_lower or "mac" in dev_lower:
+        return "metal"
+    return "cpu"
+
+
+def _candidate_gguf_roots() -> list[Path]:
+    roots: list[Path] = []
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home:
+        roots.append(Path(hf_home) / "hub")
+    roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+    roots.append(Path.home() / ".cache" / "llama.cpp")
+    roots.append(Path.home() / "Library" / "Caches" / "llama.cpp")
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        roots.append(Path(local_app_data) / "llama.cpp")
+    return roots
+
+
+def find_cached_gguf(hf_repo: str, quant: str) -> Path | None:
+    """Locate the cached GGUF file matching (hf_repo, quant) with exact -<quant>.gguf suffix."""
+    repo_folder = f"models--{hf_repo.replace('/', '--')}"
+    suffix = f"-{quant}.gguf".lower()
+    repo_tail = hf_repo.split("/")[-1].replace("-GGUF", "").lower()
+    for root in _candidate_gguf_roots():
+        if not root.is_dir():
+            continue
+        hf_repo_dir = root / repo_folder / "snapshots"
+        if hf_repo_dir.is_dir():
+            matches = sorted(
+                p for p in hf_repo_dir.rglob("*.gguf") if p.name.lower().endswith(suffix)
+            )
+            if matches:
+                return matches[-1]
+        direct_matches = sorted(
+            p
+            for p in root.rglob("*.gguf")
+            if p.name.lower().endswith(suffix) and repo_tail in p.name.lower()
+        )
+        if direct_matches:
+            return direct_matches[-1]
+    return None
+
+
+def compute_sha256(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file using streaming 8 MiB reads."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def count_valid_run_logs(path: Path) -> int:
@@ -179,7 +282,6 @@ def wait_for_health(
                     return
                 last_error = f"HTTP {resp.status}"
         except urllib.error.HTTPError as exc:
-            # 503 is normal while the model is still downloading/loading.
             last_error = f"HTTP {exc.code}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_error = str(exc)
@@ -239,20 +341,20 @@ def run_batch(
     *,
     device: str,
     jobs: list[RunJob],
+    output_dir: Path,
+    flat_output: bool = True,
     port: int = DEFAULT_PORT,
-    output_dir: Path | None = None,
     tasks_file: Path | None = None,
     expected_tasks: int = EXPECTED_TASK_COUNT,
     limit: int | None = None,
     llama_server_bin: str | None = None,
     health_timeout_s: float = HEALTH_TIMEOUT_S,
     extra_server_args: list[str] | None = None,
+    backend: str | None = None,
 ) -> None:
-    resolved_output_dir = output_dir if output_dir is not None else (REPO_ROOT / DEFAULT_OUTPUT_DIR)
     resolved_tasks_file = tasks_file if tasks_file is not None else DEFAULT_TASKS_JSONL
     base_url = f"http://127.0.0.1:{port}/v1/chat/completions"
 
-    # Group jobs by (model, quant) preserving order so each GGUF loads once.
     grouped: dict[tuple[ModelSpec, str], list[RunJob]] = {}
     for job in jobs:
         grouped.setdefault((job.model, job.quant), []).append(job)
@@ -262,12 +364,13 @@ def run_batch(
         todo: list[RunJob] = []
         for job in group_jobs:
             out_path = build_output_path(
-                resolved_output_dir,
+                output_dir,
                 device,
                 job.model.name,
                 job.quant,
                 job.policy,
                 no_grammar=job.no_grammar,
+                flat_output=flat_output,
             )
             if limit is None:
                 valid_lines = count_valid_run_logs(out_path)
@@ -287,12 +390,19 @@ def run_batch(
             pending_groups.append((model, quant, todo))
 
     if not pending_groups:
-        print(f"[done] All requested {device} jobs are already complete.", flush=True)
+        print(f"[done] All requested {device} v2 jobs are already complete.", flush=True)
         return
 
     server_bin = find_llama_server(llama_server_bin)
-    print(f"[batch] device={device} llama_server={server_bin} groups={len(pending_groups)}", flush=True)
+    server_version = get_llama_server_version(server_bin)
+    resolved_backend = backend or detect_backend(server_bin, device)
+    print(
+        f"[batch] device={device} backend={resolved_backend} version='{server_version}' "
+        f"output_dir={output_dir} groups={len(pending_groups)}",
+        flush=True,
+    )
 
+    sha_cache: dict[tuple[str, str], str | None] = {}
     for model, quant, todo in pending_groups:
         server_args = list(extra_server_args) if extra_server_args else []
         print(
@@ -302,10 +412,24 @@ def run_batch(
         proc = start_llama_server(server_bin, model, quant, port=port, extra_args=server_args)
         try:
             wait_for_health(proc, port=port, timeout_s=health_timeout_s)
+            cache_key = (model.hf_repo, quant)
+            if cache_key not in sha_cache:
+                gguf_path = find_cached_gguf(model.hf_repo, quant)
+                if gguf_path is not None:
+                    print(f"[meta] hashing {gguf_path}...", flush=True)
+                    sha_cache[cache_key] = compute_sha256(gguf_path)
+                    print(f"[meta] sha256={sha_cache[cache_key]}", flush=True)
+                else:
+                    print(
+                        f"[meta] warning: cached GGUF not found for {model.hf_repo}:{quant}",
+                        flush=True,
+                    )
+                    sha_cache[cache_key] = None
+            gguf_sha256 = sha_cache[cache_key]
+
             for job in todo:
                 tag = f"{job.model.name} {job.quant} {job.policy.value}"
-                if job.no_grammar:
-                    tag += " --no-grammar"
+                tag += " grammar=off" if job.no_grammar else " grammar=on"
                 print(f"[run] {tag} (device={device}, limit={limit})", flush=True)
                 started = time.monotonic()
                 out_path, logs = run_matrix(
@@ -317,30 +441,37 @@ def run_batch(
                     limit=limit,
                     base_url=base_url,
                     tasks_file=resolved_tasks_file,
-                    output_dir=resolved_output_dir,
+                    output_dir=output_dir,
+                    flat_output=flat_output,
+                    gguf_sha256=gguf_sha256,
+                    llama_server_version=server_version,
+                    backend=resolved_backend,
                 )
                 elapsed = time.monotonic() - started
                 recovered = sum(1 for log in logs if log.recovered)
-                false_commit = sum(1 for log in logs if log.false_commitment)
+                invalid_final = sum(1 for log in logs if log.invalid_final_action)
+                false_claim = sum(1 for log in logs if log.verified_false_claim)
                 print(
                     f"[done] {out_path} ({len(logs)} tasks, {elapsed:.1f}s, "
-                    f"recovered={recovered}/{len(logs)}, false_commitment={false_commit}/{len(logs)})",
+                    f"recovered={recovered}/{len(logs)}, "
+                    f"invalid_final={invalid_final}/{len(logs)}, "
+                    f"verified_false_claim={false_claim}/{len(logs)})",
                     flush=True,
                 )
         finally:
             stop_llama_server(proc, port=port)
 
-    print(f"\n[batch] Finished {device} batch cleanly.", flush=True)
+    print(f"\n[batch] Finished {device} v2 batch cleanly.", flush=True)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run the full resumable RTX 3050 benchmark batch via llama-server."
+        description="Run the resumable v2 RTX 3050 benchmark batch (600 runs) via llama-server."
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run only qwen2.5-3b Q4_K_M structured_envelope with --limit 2.",
+        help="Run only qwen2.5-3b Q4_0 structured_envelope grammar=on with --limit 2.",
     )
     parser.add_argument(
         "--port",
@@ -359,6 +490,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=HEALTH_TIMEOUT_S,
         help=f"Seconds to wait for /health (default: {HEALTH_TIMEOUT_S:.0f}).",
     )
+    parser.add_argument(
+        "--backend",
+        default=None,
+        help="Override detected backend metadata (default: auto-detect cuda/metal/cpu).",
+    )
     return parser.parse_args(argv)
 
 
@@ -369,10 +505,13 @@ def main(argv: list[str] | None = None) -> int:
     run_batch(
         device="rtx3050",
         jobs=jobs,
+        output_dir=V2_RTX3050_OUTPUT_DIR,
+        flat_output=True,
         port=args.port,
         limit=limit,
         llama_server_bin=args.llama_server,
         health_timeout_s=args.health_timeout,
+        backend=args.backend,
     )
     return 0
 

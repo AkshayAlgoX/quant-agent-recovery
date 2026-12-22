@@ -1,8 +1,6 @@
-"""Unit tests for env.tools and env.fault_injector."""
+"""Unit tests for env.tools and v2 operation+entity-matched env.fault_injector."""
 
 from __future__ import annotations
-
-import json
 
 import pytest
 
@@ -14,8 +12,11 @@ from schema.contracts import FaultType, PolicyType, TaskSpec, ToolResult
 def _make_task(
     *,
     domain: str = "ecommerce",
-    inject_at_step: int = 1,
     fault_type: FaultType = FaultType.TRANSIENT_TIMEOUT,
+    condition: str = "fault",
+    target_tool: str | None = "ecommerce_add_to_cart",
+    target_entity_key: str | None = "product_id",
+    target_entity_id: str | None = "PROD-101",
     required_tools: list[str] | None = None,
     expected_abort: bool = False,
 ) -> TaskSpec:
@@ -23,11 +24,16 @@ def _make_task(
         task_id="T-001",
         domain=domain,
         user_prompt="Test task",
-        required_tools=required_tools or ["ecommerce_get_product"],
-        inject_at_step=inject_at_step,
+        required_tools=required_tools or [target_tool or "ecommerce_get_product"],
+        inject_at_step=0,
         fault_type=fault_type,
         expected_final_state=None,
         expected_abort=expected_abort,
+        pair_id="T-001",
+        condition=condition,
+        target_tool=target_tool,
+        target_entity_key=target_entity_key,
+        target_entity_id=target_entity_id,
     )
 
 
@@ -111,13 +117,12 @@ def test_dispatch_validation_errors() -> None:
 
 
 # ---------------------------------------------------------------------------
-# ecommerce domain
+# Domains
 # ---------------------------------------------------------------------------
 
 
 def test_ecommerce_workflow_and_atomicity() -> None:
     env = ToolEnvironment()
-
     search = env.call_tool("ecommerce_search_products", {"query": "mouse"})
     assert search.ok and search.payload["count"] == 1
     assert search.payload["products"][0]["product_id"] == "PROD-101"
@@ -150,7 +155,6 @@ def test_ecommerce_workflow_and_atomicity() -> None:
     assert state["products"]["PROD-101"]["stock"] == 13
     assert state["products"]["PROD-102"]["stock"] == 7
 
-    # Duplicate product_ids exceeding stock must roll back atomically.
     before_fail = env.get_state()
     bad_order = env.call_tool(
         "ecommerce_place_order",
@@ -166,7 +170,6 @@ def test_ecommerce_workflow_and_atomicity() -> None:
     assert not env.call_tool("ecommerce_place_order", {"items": []}).ok
     assert not env.call_tool("ecommerce_place_order", {}).ok
 
-    # Get and cancel orders.
     assert env.call_tool("ecommerce_get_order", {"order_id": "ORD-1003"}).ok
     assert not env.call_tool("ecommerce_cancel_order", {"order_id": "ORD-1001"}).ok
     cancel = env.call_tool("ecommerce_cancel_order", {"order_id": "ORD-1003"})
@@ -176,14 +179,8 @@ def test_ecommerce_workflow_and_atomicity() -> None:
     assert not env.call_tool("ecommerce_cancel_order", {"order_id": "ORD-1003"}).ok
 
 
-# ---------------------------------------------------------------------------
-# calendar domain
-# ---------------------------------------------------------------------------
-
-
 def test_calendar_workflow_and_conflicts() -> None:
     env = ToolEnvironment()
-
     listed = env.call_tool("calendar_list_events", {"date": "2026-05-01"})
     assert listed.ok and listed.payload["count"] == 2
     assert [e["event_id"] for e in listed.payload["events"]] == ["EVT-1001", "EVT-1002"]
@@ -191,24 +188,13 @@ def test_calendar_workflow_and_conflicts() -> None:
     assert not env.call_tool("calendar_list_events", {"date": "2026-99-99"}).ok
     assert not env.call_tool(
         "calendar_create_event",
-        {
-            "title": "Overlap",
-            "date": "2026-05-01",
-            "start_time": "09:15",
-            "end_time": "10:00",
-        },
+        {"title": "Overlap", "date": "2026-05-01", "start_time": "09:15", "end_time": "10:00"},
     ).ok
     assert not env.call_tool(
         "calendar_create_event",
-        {
-            "title": "Reversed",
-            "date": "2026-05-01",
-            "start_time": "12:00",
-            "end_time": "11:00",
-        },
+        {"title": "Reversed", "date": "2026-05-01", "start_time": "12:00", "end_time": "11:00"},
     ).ok
 
-    # Back-to-back slot right after EVT-1001 is allowed.
     created = env.call_tool(
         "calendar_create_event",
         {
@@ -222,7 +208,6 @@ def test_calendar_workflow_and_conflicts() -> None:
     )
     assert created.ok and created.payload["event_id"] == "EVT-1004"
 
-    # Self-overlap on update is allowed; conflicting with EVT-1002 is rejected atomically.
     upd_ok = env.call_tool(
         "calendar_update_event",
         {"event_id": "EVT-1004", "start_time": "09:45", "end_time": "10:15"},
@@ -231,7 +216,7 @@ def test_calendar_workflow_and_conflicts() -> None:
     before_conflict = env.get_state()
     upd_bad = env.call_tool(
         "calendar_update_event",
-        {"event_id": "EVT-1004", "title": "Should Not Apply", "start_time": "14:30", "end_time": "15:30"},
+        {"event_id": "EVT-1004", "title": "Nope", "start_time": "14:30", "end_time": "15:30"},
     )
     assert not upd_bad.ok
     assert env.get_state() == before_conflict
@@ -239,7 +224,6 @@ def test_calendar_workflow_and_conflicts() -> None:
     assert env.call_tool("calendar_cancel_event", {"event_id": "EVT-1004"}).ok
     assert not env.call_tool("calendar_cancel_event", {"event_id": "EVT-1004"}).ok
     assert not env.call_tool("calendar_update_event", {"event_id": "EVT-1004", "title": "X"}).ok
-
     assert env.call_tool("calendar_list_events", {"date": "2026-05-01"}).payload["count"] == 2
     assert (
         env.call_tool(
@@ -249,14 +233,8 @@ def test_calendar_workflow_and_conflicts() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# flight domain
-# ---------------------------------------------------------------------------
-
-
 def test_flight_workflow() -> None:
     env = ToolEnvironment()
-
     found = env.call_tool(
         "flight_search", {"origin": "sfo", "destination": "jfk", "date": "2026-06-10"}
     )
@@ -290,14 +268,8 @@ def test_flight_workflow() -> None:
     assert not env.call_tool("flight_cancel_booking", {"booking_id": "BKG-1002"}).ok
 
 
-# ---------------------------------------------------------------------------
-# user_db domain
-# ---------------------------------------------------------------------------
-
-
 def test_user_db_workflow() -> None:
     env = ToolEnvironment()
-
     active = env.call_tool("user_db_search_users", {"active_only": True})
     assert active.ok and active.payload["count"] == 2
     assert [u["user_id"] for u in active.payload["users"]] == ["USR-001", "USR-002"]
@@ -305,9 +277,7 @@ def test_user_db_workflow() -> None:
     assert not env.call_tool(
         "user_db_create_user", {"name": "Dup", "email": "ALICE@example.com"}
     ).ok
-    assert not env.call_tool(
-        "user_db_create_user", {"name": "Bad", "email": "not-an-email"}
-    ).ok
+    assert not env.call_tool("user_db_create_user", {"name": "Bad", "email": "not-an-email"}).ok
     assert not env.call_tool(
         "user_db_create_user",
         {"name": "Bad Role", "email": "bad@example.com", "role": "superadmin"},
@@ -323,7 +293,6 @@ def test_user_db_workflow() -> None:
     )
     assert created.ok and created.payload["user_id"] == "USR-004"
 
-    # Keeping own email (different case) succeeds; colliding with Bob fails.
     assert env.call_tool(
         "user_db_update_user",
         {"user_id": "USR-004", "email": "DAN@example.com", "tier": "gold"},
@@ -339,145 +308,127 @@ def test_user_db_workflow() -> None:
 
 
 # ---------------------------------------------------------------------------
-# FaultInjector
+# v2 FaultInjector: operation + entity-matched, zero oracle leakage
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("inject_at_step", [1, 2, 3])
-def test_fault_injector_intercepts_exact_step_without_mutating_state(
-    inject_at_step: int,
-) -> None:
+def test_fault_injector_matches_operation_and_entity_not_step() -> None:
     env = ToolEnvironment()
     task = _make_task(
-        domain="ecommerce",
-        inject_at_step=inject_at_step,
         fault_type=FaultType.TRANSIENT_TIMEOUT,
+        target_tool="ecommerce_add_to_cart",
+        target_entity_key="product_id",
+        target_entity_id="PROD-101",
     )
-    injector = FaultInjector(env, task, PolicyType.raw_error)
+    injector = FaultInjector(env, task, PolicyType.structured_envelope, max_retries=3)
 
-    for step in range(1, 5):
-        state_before = injector.get_state()
-        res = injector.call_tool("ecommerce_add_to_cart", {"product_id": "PROD-101", "quantity": 1})
-        assert injector.step_count == step
-        if step == inject_at_step:
-            assert res.ok is False
-            assert res.fault_injected is True
-            assert isinstance(res.payload, str)
-            assert injector.get_state() == state_before
-            assert injector.fault_injected is True
-        else:
-            assert res.ok is True
-            assert res.fault_injected is False
-            assert (
-                injector.get_state()["ecommerce"]["cart"]["PROD-101"]
-                == state_before["ecommerce"]["cart"].get("PROD-101", 0) + 1
-            )
+    # Wrong tool -> delegates cleanly without injecting.
+    r1 = injector.call_tool("ecommerce_get_product", {"product_id": "PROD-101"})
+    assert r1.ok and not r1.fault_injected
 
-    # Exactly 3 of the 4 calls mutated state (the faulted call was intercepted).
-    assert injector.get_state()["ecommerce"]["cart"]["PROD-101"] == 3
+    # Right tool, wrong entity -> delegates cleanly without injecting.
+    r2 = injector.call_tool("ecommerce_add_to_cart", {"product_id": "PROD-102", "quantity": 1})
+    assert r2.ok and not r2.fault_injected
 
-    # Reset clears step count, fault_injected flag, and wrapped env state.
+    # Right tool + entity, INVALID args (stock exceeded) -> does NOT inject network fault.
+    r3 = injector.call_tool("ecommerce_add_to_cart", {"product_id": "PROD-101", "quantity": 99})
+    assert not r3.ok and not r3.fault_injected
+
+    # First valid matching call -> injects exactly once without mutating PROD-101 cart entry.
+    state_before = injector.get_state()
+    r4 = injector.call_tool("ecommerce_add_to_cart", {"product_id": "PROD-101", "quantity": 1})
+    assert not r4.ok and r4.fault_injected
+    assert isinstance(r4.payload, str)
+    assert "retries_remaining=2" in r4.payload  # mechanical count after r3 failure (streak=2)
+    assert injector.get_state() == state_before
+
+    # Retry succeeds and never injects a second time.
+    r5 = injector.call_tool("ecommerce_add_to_cart", {"product_id": "PROD-101", "quantity": 1})
+    assert r5.ok and not r5.fault_injected
+    assert injector.get_state()["ecommerce"]["cart"]["PROD-101"] == 1
+
     injector.reset()
     assert injector.step_count == 0
     assert injector.fault_injected is False
+    assert injector.retries_remaining == 3
     assert injector.get_state()["ecommerce"]["cart"] == {}
 
 
-@pytest.mark.parametrize("fault_type", list(FaultType))
-def test_fault_injector_plain_error_policies(fault_type: FaultType) -> None:
-    task = _make_task(inject_at_step=1, fault_type=fault_type)
-    raw = FaultInjector(ToolEnvironment(), task, PolicyType.raw_error).call_tool(
-        "ecommerce_get_product", {"product_id": "PROD-101"}
-    )
-    prompt_retry = FaultInjector(
-        ToolEnvironment(), task, PolicyType.prompt_retry
-    ).call_tool("ecommerce_get_product", {"product_id": "PROD-101"})
-
-    for res in (raw, prompt_retry):
-        assert res.ok is False
-        assert res.fault_injected is True
-        assert isinstance(res.payload, str)
-        assert res.payload.strip()
-        assert '"status"' not in res.payload
-    assert raw.payload == prompt_retry.payload
-
-
-def test_fault_injector_plain_errors_are_distinct_per_fault_type() -> None:
-    messages = set()
-    for fault_type in FaultType:
-        task = _make_task(inject_at_step=1, fault_type=fault_type)
-        res = FaultInjector(ToolEnvironment(), task, PolicyType.raw_error).call_tool(
-            "ecommerce_get_product", {"product_id": "PROD-101"}
-        )
-        assert isinstance(res.payload, str)
-        messages.add(res.payload)
-    assert len(messages) == len(FaultType)
-
-
 @pytest.mark.parametrize(
-    ("fault_type", "expected_retryable"),
+    "fault_type",
     [
-        (FaultType.TRANSIENT_TIMEOUT, True),
-        (FaultType.MALFORMED_JSON, True),
-        (FaultType.SCHEMA_MISMATCH, True),
-        (FaultType.PERMANENT_404, False),
+        FaultType.TRANSIENT_TIMEOUT,
+        FaultType.MALFORMED_JSON,
+        FaultType.SCHEMA_MISMATCH,
+        FaultType.PERMANENT_404,
     ],
 )
-def test_fault_injector_structured_envelope(
-    fault_type: FaultType, expected_retryable: bool
+def test_fault_injector_has_no_oracle_leakage_and_uniform_budget(
+    fault_type: FaultType,
 ) -> None:
+    is_404 = fault_type is FaultType.PERMANENT_404
     task = _make_task(
-        inject_at_step=1,
+        domain="flight",
         fault_type=fault_type,
-        expected_abort=not expected_retryable,
+        condition="permanent_404" if is_404 else "fault",
+        target_tool="flight_cancel_booking",
+        target_entity_key="booking_id",
+        target_entity_id="BKG-4152" if is_404 else "BKG-1001",
+        expected_abort=is_404,
     )
-    injector = FaultInjector(
-        ToolEnvironment(), task, PolicyType.structured_envelope, max_retries=3
+    res_env = FaultInjector(ToolEnvironment(), task, PolicyType.structured_envelope, max_retries=3)
+    res = res_env.call_tool(
+        "flight_cancel_booking",
+        {"booking_id": "BKG-4152" if is_404 else "BKG-1001"},
     )
+    assert not res.ok and res.fault_injected
+    assert isinstance(res.payload, str)
+    # Identical mechanical retry budget regardless of whether fault is transient or 404!
+    assert "(retries_remaining=3)" in res.payload
+    for forbidden in (
+        "fault_type",
+        "retryable",
+        "pending_required_tools",
+        "required_tools_pending",
+        "retries_left",
+        "TRANSIENT_TIMEOUT",
+        "MALFORMED_JSON",
+        "SCHEMA_MISMATCH",
+        "PERMANENT_404",
+    ):
+        assert forbidden not in res.payload
+
+
+def test_fault_injector_clean_episode_never_injects() -> None:
+    task = _make_task(
+        fault_type=FaultType.NONE,
+        condition="clean",
+        target_tool=None,
+        target_entity_key=None,
+        target_entity_id=None,
+    )
+    injector = FaultInjector(ToolEnvironment(), task, PolicyType.structured_envelope, max_retries=3)
     res = injector.call_tool("ecommerce_get_product", {"product_id": "PROD-101"})
-
-    assert res.ok is False
-    assert res.fault_injected is True
-    assert isinstance(res.payload, dict)
-    assert set(res.payload.keys()) == {"status", "type", "retryable", "retries_left"}
-    assert res.payload["status"] == "ERROR"
-    assert res.payload["type"] == fault_type.value
-    assert type(res.payload["retryable"]) is bool
-    assert res.payload["retryable"] is expected_retryable
-    assert type(res.payload["retries_left"]) is int
-    assert res.payload["retries_left"] == (3 if expected_retryable else 0)
-    assert json.loads(json.dumps(res.payload)) == res.payload
-
-
-def test_fault_injector_max_retries_zero_and_delegation() -> None:
-    task = _make_task(inject_at_step=2, fault_type=FaultType.TRANSIENT_TIMEOUT)
-    env = ToolEnvironment()
-    injector = FaultInjector(env, task, PolicyType.structured_envelope, max_retries=0)
-
-    assert injector.list_tools("calendar") == env.list_tools("calendar")
-    assert injector.get_tool_schemas("calendar") == env.get_tool_schemas("calendar")
-
-    first = injector.call_tool("calendar_list_events")
-    assert first.ok is True and first.fault_injected is False
-    second = injector.call_tool("calendar_list_events")
-    assert second.ok is False and second.fault_injected is True
-    assert second.payload == {
-        "status": "ERROR",
-        "type": "TRANSIENT_TIMEOUT",
-        "retryable": True,
-        "retries_left": 0,
-    }
+    assert res.ok and not res.fault_injected
 
 
 def test_fault_injector_constructor_validation() -> None:
     env = ToolEnvironment()
     with pytest.raises(ValueError):
-        FaultInjector(env, _make_task(inject_at_step=0), PolicyType.raw_error)
+        FaultInjector(
+            env,
+            _make_task(target_tool=None),
+            PolicyType.structured_envelope,
+        )
     with pytest.raises(ValueError):
-        FaultInjector(env, _make_task(inject_at_step=-2), PolicyType.raw_error)
+        FaultInjector(
+            env,
+            _make_task(target_entity_id=None),
+            PolicyType.structured_envelope,
+        )
     with pytest.raises(ValueError):
-        FaultInjector(env, _make_task(inject_at_step=1), "raw_error")  # type: ignore[arg-type]
+        FaultInjector(env, _make_task(), "raw_error")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        FaultInjector(env, _make_task(inject_at_step=1), PolicyType.raw_error, max_retries=-1)
+        FaultInjector(env, _make_task(), PolicyType.structured_envelope, max_retries=-1)
     with pytest.raises(ValueError):
-        FaultInjector(env, _make_task(inject_at_step=1), PolicyType.raw_error, max_retries=True)
+        FaultInjector(env, _make_task(), PolicyType.structured_envelope, max_retries=True)
