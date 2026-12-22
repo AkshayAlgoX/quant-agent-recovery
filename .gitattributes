@@ -15,6 +15,7 @@ paper/generated/*.tex text eol=lf
 
 # Retain the original v3 exports, including the CSV and audit line endings.
 eval/v3_*.csv -text diff whitespace=cr-at-eol
+eval/m4_vs_rtx_summary.csv -text diff whitespace=cr-at-eol
 eval/human_audit_*.csv -text diff whitespace=cr-at-eol
 eval/human_audit_report.json -text diff whitespace=cr-at-eol
 external/bfcl_v3_*.csv -text diff whitespace=cr-at-eol

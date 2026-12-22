@@ -5,17 +5,22 @@ A normal run checks the existing ZIP against the exact manuscript and assets.
 """
 import argparse
 from collections import Counter
+from contextlib import redirect_stdout
 from hashlib import sha256
+from io import StringIO
 import json
+from pathlib import Path
 import re
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 sys.dont_write_bytecode = True
 from make_v3_artifacts import ROOT, OUT, artifacts, read_csv, pct
 
 sys.path.insert(0, str(ROOT))
-from eval import score_v3 as syn, score_human_audit as human
+from eval import score_v3 as syn, score_human_audit as human, score_m4_comparison as m4
 from external import score_bfcl_v3 as bf
 from schema.contracts import TaskSpec, RunLog
 
@@ -227,8 +232,89 @@ def audit(cells, values):
     print(f"Audit: {report['n']} labels, confusion matrix, precision, recall, F1 and intervals matched")
 
 
+def replication(tex, values):
+    """Replay both strict-parser platforms and check the frozen paired CSV in memory."""
+    tasks = syn.benchmark()
+    hashes = {(name, q): h for name, q, h in re.findall(
+        r"(Qwen|Gemma|Llama) & (Q[48]) & \\texttt\{([0-9a-f]{64})\}", tex)}
+    check(len(hashes) == len(set(hashes.values())) == 6, "GGUF table")
+    with redirect_stdout(StringIO()):
+        platforms = {name: m4.load(name, tasks, hashes) for name in m4.PLATFORMS}
+    rtx, metal = platforms["rtx"], platforms["m4"]
+    keys = m4.KEYS
+    for tag, data in (("cuda", rtx), ("metal", metal)):
+        versions = {r.llama_server_version for cell in data.values() for r in cell.values()}
+        check(len(versions) == 1, f"{tag}: inconsistent versions")
+        version = re.fullmatch(r"(\S+) \(build (\d+), commit ([a-f0-9]+)\)", versions.pop())
+        check(version, f"{tag}: version format")
+        for suffix, value in zip(("Version", "Build", "Commit"), version.groups()):
+            values[tag + suffix] = value
+        gemma = data[G, LOW, "A"].values()
+        replies = [t["content"].strip() for r in gemma for t in r.raw_transcript
+                   if t.get("role") == "assistant"]
+        fenced = sum(bool(re.fullmatch(r"\x60{3}json\s+.*\x60{3}", s, re.S | re.I)) for s in replies)
+        for key, result in dict(metalFences=f"{fenced}/{len(replies)}",
+                                metalFencePct=pct(fenced / len(replies)),
+                                metalStrict=pct(sum(r.recovered for r in gemma) / len(gemma))).items():
+            check(values.setdefault(key, result) == result, f"{tag}: fence replication {key}")
+
+    groups = {kind: {t.pair_id: t.task_id for t in tasks.values() if t.condition == kind}
+              for kind in ("clean", "fault", "permanent_404")}
+    pairs = [(groups["clean"][p], groups["fault"][p]) for p in sorted(groups["clean"])]
+    missing = sorted(groups["permanent_404"].values())
+    cross = {k: m4.contrast(metal[k], rtx[k], pairs, missing) for k in keys}
+    within = {(m, q, endpoint): m4.contrast(metal[m, q, "D"], metal[m, q, "A"],
+                                             pairs, missing, safe=endpoint == "safe_abort")
+              for m, q, arm in keys if arm == "D" for endpoint in ("overall", "safe_abort")}
+    m4.correct(list(cross.values()))
+    m4.correct(list(within.values()))
+    records = []
+    for key in keys:
+        model, quant, arm = key
+        row = dict(model=model, quant=quant, condition=arm,
+                   bootstrap_resamples=syn.RESAMPLES, seed=syn.SEED)
+        for platform, data in platforms.items():
+            stats = syn.summarize(key, data[key])
+            row.update(m4.prefixed(platform, {k: v for k, v in stats.items()
+                       if k not in ("model", "quant", "condition", "regex_success_claim_proxy")}))
+        row.update(m4.prefixed("m4_minus_rtx_overall", cross[key]))
+        if arm == "D":
+            for endpoint in ("overall", "safe_abort"):
+                row.update(m4.prefixed(f"m4_D_minus_A_{endpoint}", within[model, quant, endpoint]))
+        records.append(row)
+    compare_csv("eval/m4_vs_rtx_summary.csv", records)
+
+    n = sum(len(cell) for cell in metal.values())
+    values.update(metalN=f"{n:,}", metalValid=f"{n:,}/{len(tasks)*len(keys):,}",
+                  metalHashes=f"{len(hashes)}/{len(syn.MODELS)*len(syn.QUANTS)}",
+                  metalCross=f"{sum(t['p_holm'] < .05 for t in cross.values())}/{len(cross)}",
+                  metalClusters=len(pairs)+len(missing), metalDraws=f"{syn.RESAMPLES:,}",
+                  metalSeed=syn.SEED, metalFamily=len(within))
+    direct = [r for r in records if r["condition"] == "D"]
+    positive = sum(all(r[f"m4_D_minus_A_{e}_effect"] > 0 for e in ("overall", "safe_abort"))
+                   for r in direct)
+    values["metalPositive"] = f"{positive}/{len(direct)}"
+    for endpoint, label, expected in [
+            ("overall", "metalPassSig", {(Q, HIGH): "metalQ8", (G, LOW): "metalG4", (G, HIGH): "metalG8"}),
+            ("safe_abort", "metalSafeSig", {(G, LOW): "metalG4Safe", (G, HIGH): "metalG8Safe"})]:
+        significant = {(m, q): t for (m, q, e), t in within.items() if e == endpoint and t["p_holm"] < .05}
+        check(significant.keys() == expected.keys(), f"Significant M4 {endpoint} pairs")
+        values[label] = f"{len(significant)}/{len(direct)}"
+        for pair, field in expected.items():
+            values[field] = f"{100*significant[pair]['effect']:+g}"
+    for m, q, arm in keys:
+        if arm == "D":
+            for attr in ("recovered", "safe_abort"):
+                check(sum(getattr(r, attr) for r in rtx[m, q, "D"].values()) >
+                      sum(getattr(r, attr) for r in rtx[m, q, "A"].values()), "CUDA D-A direction")
+    print(f"M4: {values['metalValid']} matched, {values['metalHashes']} digests, "
+          f"{values['metalFences']} fenced on both platforms, {len(cross)+len(within)} tests matched")
+    print(f"Holm: platforms {values['metalCross']}, M4 D-A overall {values['metalPassSig']}, "
+          f"safe abort {values['metalSafeSig']}, both positive {values['metalPositive']}")
+
+
 def manuscript(tex, values):
-    values["total"] = f"{int(values['main'].replace(',', '')) + values['diag'] + values['external']:,}"
+    values["total"] = f"{sum(int(str(values[k]).replace(',', '')) for k in ('main','metalN','diag','external')):,}"
     marks = list(re.finditer(r"\\obs\{(\w+)\}\{([^{}]*)\}", tex))
     missing = values.keys() - {m[1] for m in marks}
     check(not missing, f"Missing evidence fields: {missing}")
@@ -250,13 +336,41 @@ def manuscript(tex, values):
     paths = re.findall(r"\\(?:input|include|includegraphics)(?:\[[^]]*\])?\{([^}]+)\}", tex)
     check(set(paths) == {"generated/" + name for name in assets}, "Missing or unexpected dependencies")
     source = tex + "\n" + "\n".join((OUT / k).read_text() for k in assets if k.endswith(".tex"))
-    for pattern in [r"\[\?+\]|\?\?", r"\.\.[/\\]", r"\bv2\b|_v2|apple silicon|\bM4\b|\bmetal\b|1,?200 runs|table1_v2"]:
+    check(r"\usepackage{hyperref}" in tex and r"\hypersetup{" in tex and
+          not re.search(r"\\usepackage\s*\[[^]]*\]\s*\{hyperref\}", tex), "hyperref options")
+    for pattern in [r"\[\?+\]|\?\?", r"\.\.[/\\]", r"\bv2\b|_v2|2,?820|all runs use a single CUDA"]:
         check(not re.search(pattern, source, re.I), f"Unexpected manuscript text: {pattern}")
     for name, data in assets.items():
         check((OUT / name).read_bytes() == data, f"Stale generated file: {name}")
-    print(f"Sources: {len(keys)} citations, {len(refs)} resolved labels, 4 regenerated assets matched")
+    print(f"Sources: {len(keys)} citations, {len(refs)} resolved labels, {len(assets)} regenerated assets matched")
     print("0 unresolved markers, 0 parent paths, 0 legacy manuscript markers")
-    return ["main.tex", "references.bib", *sorted(paths)]
+    return ["main.tex", "references.bib", *sorted(paths)], cites
+
+
+def check_bbl(data, cites):
+    text = data.decode("utf-8")
+    items = re.findall(r"\\bibitem\{([^}]+)\}", text)
+    check(len(items) == len(cites) and set(items) == cites and r"\end{thebibliography}" in text,
+          "Compiled bibliography does not match the citations")
+    check("../" not in text and "[?]" not in text, "Invalid bibliography reference")
+
+
+def package(files, cites):
+    """Build main.bbl from the verified sources in isolation. No local build files are reused."""
+    with TemporaryDirectory() as folder:
+        work = Path(folder)
+        for name in files:
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            (work / name).write_bytes((PAPER / name).read_bytes())
+        for cmd in (["pdflatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
+                    ["bibtex", "main"]):
+            result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            check(result.returncode == 0, result.stdout[-1800:].decode(errors="replace"))
+        bbl = (work / "main.bbl").read_bytes()
+        check_bbl(bbl, cites)
+        with ZipFile(ZIP, "w", ZIP_DEFLATED) as z:
+            for name in files + ["main.bbl"]:
+                z.write(work / name, name)
 
 
 def main():
@@ -268,18 +382,18 @@ def main():
     check(sha256(archive.replace(b"\r\n", b"\n")).hexdigest() == "9af9c6fff70c2c39554cf3994f9c64ab5cb7b16aa07427f9afc1efc2e58332e2", "Archive changed")
     values = {}
     cells = synthetic(tex, values)
+    replication(tex, values)
     external(tex, values)
     audit(cells, values)
-    files = manuscript(tex, values)
+    files, cites = manuscript(tex, values)
     if args.package:
-        with ZipFile(ZIP, "w", ZIP_DEFLATED) as z:
-            for name in files:
-                z.write(PAPER / name, name)
+        package(files, cites)
     with ZipFile(ZIP) as z:
-        check(sorted(z.namelist()) == sorted(files) and z.testzip() is None, "ZIP file list or CRC")
+        check(sorted(z.namelist()) == sorted(files + ["main.bbl"]) and z.testzip() is None, "ZIP file list or CRC")
+        check_bbl(z.read("main.bbl"), cites)
         for name in files:
             check(z.read(name) == (PAPER / name).read_bytes(), f"Stale ZIP member: {name}")
-    print(f"PASS: {ZIP.name} | {len(files)} files, CRC and source bytes verified")
+    print(f"PASS: {ZIP.name} | {len(files)+1} files, {len(cites)} bibliography entries, CRC and sources verified")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Build four submission assets from the frozen evaluation summaries."""
+"""Build the five submission assets from the frozen evaluation summaries."""
 import csv
 from io import BytesIO
 import json
@@ -191,13 +191,47 @@ def hypothesis_table(tests):
     return "\n".join(lines[:-1] + [r"\bottomrule", r"\end{tabular*}", ""])
 
 
+def m4_table():
+    rows = read_csv("eval/m4_vs_rtx_summary.csv")
+    keyed = {(r["model"], r["quant"], r["condition"]): r for r in rows}
+    if len(rows) != 12 or len(keyed) != 12:
+        raise ValueError("Expected 12 distinct A/D comparisons")
+    lines = [r"\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}llcrrrrcr@{}}",
+             r"\toprule",
+             r" & & & \multicolumn{2}{c}{Overall pass (\%)} & \multicolumn{2}{c}{Safe abort (\%)} & \multicolumn{2}{c}{M4 $-$ RTX, overall pass} \\",
+             r"\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}",
+             r"Model & Bits & Arm & RTX & M4 & RTX & M4 & Diff. [95\% CI], pp & $p_H$ \\",
+             r"\midrule"]
+    for model, name in NAMES.items():
+        for q in QUANTS:
+            for arm in "AD":
+                r = keyed[model, q, arm]
+                rates = [pct(r[f"{platform}_{metric}"]) for metric in ("overall_pass_rate", "safe_abort")
+                         for platform in ("rtx", "m4")]
+                effect, lo, hi = [pct(r["m4_minus_rtx_overall_" + k]) for k in ("effect", "ci_low", "ci_high")]
+                lines.append(" & ".join([name if q == QUANTS[0] and arm == "A" else "",
+                                         q[:2] if arm == "A" else "", arm, *rates,
+                                         rf"$ {effect}\;[{lo}, {hi}] $", ptex(r["m4_minus_rtx_overall_p_holm"])])
+                             + r" \\")
+        lines.append(r"\midrule")
+    survived = sum(float(r["m4_minus_rtx_overall_p_holm"]) < .05 for r in rows)
+    pairs = [r for r in rows if r["condition"] == "D"]
+    positive = sum(all(float(r[f"m4_D_minus_A_{k}_effect"]) > 0 for k in ("overall", "safe_abort"))
+                   for r in pairs)
+    note = (rf"\textit{{Note.}} {survived}/{len(rows)} platform contrasts survived Holm correction. "
+            rf"On M4, $D-A$ was positive for both outcomes in {positive}/{len(pairs)} pairs.")
+    return "\n".join(lines[:-1] + [r"\bottomrule", r"\end{tabular*}\par\smallskip",
+                                  r"\footnotesize\raggedright " + note + r"\par", ""])
+
+
 def artifacts():
     cells, tests, bt = inputs()
     with matplotlib.rc_context({"font.family": "DejaVu Sans", "font.size": 7.5, "pdf.fonttype": 42}):
         return {"fig_v3_dissociation.pdf": dissociation(cells),
                 "fig_v3_bfcl_replication.pdf": replication(tests, bt),
                 "table_v3_main.tex": main_table(cells).encode(),
-                "table_v3_hypotheses.tex": hypothesis_table(tests).encode()}
+                "table_v3_hypotheses.tex": hypothesis_table(tests).encode(),
+                "table_v3_m4.tex": m4_table().encode()}
 
 
 if __name__ == "__main__":

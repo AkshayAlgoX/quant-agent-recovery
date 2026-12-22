@@ -3,7 +3,8 @@
 \usepackage[T1]{fontenc}
 \usepackage{lmodern,amsmath,amssymb,booktabs,graphicx,xcolor,tikz}
 \usetikzlibrary{arrows.meta}
-\usepackage[hidelinks]{hyperref}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
 \urlstyle{same}
 \setlength{\emergencystretch}{1.4em}
 \setlength{\parindent}{1em}
@@ -25,10 +26,10 @@
 \maketitle
 \begin{abstract}
 An agent that wraps a valid tool call in Markdown can fail before it encounters a tool error. How much of a measured improvement from constrained decoding survives a change in parsing policy?
-We compare three instruction-tuned models at two quantization levels in \obs{total}{2,820} runs, including a synthetic recovery benchmark, an identifier diagnostic and a single-turn external evaluation.
-On the synthetic benchmark, accepting a single outer code fence increased Gemma's overall pass rate by \obs{gemParser}{23 and 18} percentage points at Q4 and Q8. With fence tolerance as the baseline, grammar-constrained decoding yielded smaller differences for Gemma and gains of \obs{qwenGrammar}{16 and 22} points for Qwen. Only Qwen's residual contrasts survived Holm correction.
+We compare three models at two quantization levels across \obs{total}{4,020} validated runs. On CUDA, we ran \obs{main}{2,400} synthetic episodes, \obs{diag}{120} identifier checks and \obs{external}{300} external calls. We repeated the two strict-parser conditions on Apple Silicon M4 in \obs{metalN}{1,200} episodes.
+On the CUDA benchmark, accepting a single outer code fence increased Gemma's overall pass rate by \obs{gemParser}{23 and 18} percentage points at Q4 and Q8. With fence tolerance as the baseline, grammar-constrained decoding yielded smaller differences for Gemma and gains of \obs{qwenGrammar}{16 and 22} points for Qwen. Only Qwen's residual contrasts survived Holm correction.
 The same pattern appeared on \obs{bfN}{50} external function-calling tasks. No direct precision contrast or paired clean-to-fault drop survived correction.
-In a balanced audit of \obs{nAudit}{160} invalid final actions, a lexical success-claim proxy achieved only \obs{prec}{0.425} precision.
+On M4, constrained decoding improved overall pass with strict parsing in \obs{metalPositive}{6/6} model--precision pairs. In a blinded human audit of \obs{nAudit}{160} invalid final actions, a lexical success-claim proxy achieved \obs{prec}{0.425} precision.
 The results motivate reporting parser acceptance, exposure to faults, and task completion separately.
 \end{abstract}
 
@@ -44,7 +45,7 @@ We study the entire path from emitted text to verified state. In particular, all
 \textbf{RQ4.} Can a lexical proxy distinguish an unsupported success claim from a truthful report of partial progress?
 
 \paragraph{Contributions.}
-We compare four decoding and parsing conditions on matched tasks, quantify uncertainty at the task level, and test a potential identifier shortcut. We repeat two contrasts on an external dataset and audit the claim detector against blinded human judgments. These checks address different failure mechanisms and have different units of analysis.
+Our \obs{total}{4,020} runs address two kinds of transfer. We compare four policies in \obs{main}{2,400} synthetic CUDA episodes and test an identifier shortcut in \obs{diag}{120} more. We then ask whether the strict-parser baseline contrast recurs on a second platform (\obs{metalN}{1,200} M4 episodes) and whether the parser and grammar contrasts recur on a different task set (\obs{external}{300} single-turn calls). A blinded human audit of \obs{nAudit}{160} existing episodes evaluates the claim detector separately.
 
 \section{Related work}
 \paragraph{Agents and precision.}
@@ -86,7 +87,7 @@ Nguyen et al.~\cite{nguyen2026constrained} show that prompt and format differenc
 \section{Experimental methodology}
 \subsection{Models and execution}
 We use Qwen2.5-3B-Instruct~\cite{qwen2024qwen25}, Gemma-3-4B-IT~\cite{gemma2025gemma3} and Llama-3.2-3B-Instruct~\cite{grattafiori2024llama3,meta2024llama32}. Q4 and Q8 denote the \texttt{Q4\_0} and \texttt{Q8\_0} GGUF variants from bartowski.
-One NVIDIA RTX 3050 Laptop GPU (6\,GB) ran \texttt{llama-server} build 13581 on CUDA with flash attention enabled, 99 layers requested for GPU offload and no multimodal projector. We used temperature zero, seed 42, thinking disabled and a limit of 1,024 generated tokens per turn. Each task starts with fresh tool state and conversation history.
+For the primary study, one NVIDIA RTX 3050 Laptop GPU (6\,GB) ran \texttt{llama-server} build \obs{cudaBuild}{13581} on CUDA with flash attention enabled, 99 layers requested for GPU offload and no multimodal projector. We used temperature zero, seed 42, thinking disabled and a limit of 1,024 generated tokens per turn. Each task starts with fresh tool state and conversation history.
 
 \subsection{Parsing and decoding}
 Figure~\ref{fig:design} shows the four arms. The prompt requires seven fields, namely \texttt{error\_class}, \texttt{retryable}, \texttt{rationale}, \texttt{action}, \texttt{tool\_name}, \texttt{arguments} and \texttt{final\_response}. An action calls or retries a tool, declares completion, or aborts. Envelope validation checks field types and enumerations. A valid envelope can still specify a nonexistent tool or invalid arguments.
@@ -178,7 +179,7 @@ Paired percentile intervals use 10,000 bootstrap resamples (seed 42). For overal
 
 \section{Main results}
 \subsection{Responses to parsing and grammar}
-Table~\ref{tab:main} summarizes \obs{main}{2,400} runs. Figure~\ref{fig:arms} and Table~\ref{tab:tests} show a descriptive double dissociation. Gemma improves most when the parser accepts a Markdown fence. Qwen improves most when the server constrains generation. We test contrasts within each model. Differences in significance across models alone cannot establish a model-by-intervention interaction.
+Table~\ref{tab:main} summarizes \obs{main}{2,400} CUDA runs. Figure~\ref{fig:arms} and Table~\ref{tab:tests} show a descriptive double dissociation. Gemma improves most when the parser accepts a Markdown fence. Qwen improves most when the server constrains generation. We test contrasts within each model. Differences in significance across models alone cannot establish a model-by-intervention interaction.
 
 \paragraph{Gemma.}
 At Q4, A failed to parse at least one turn in every episode. With B, format compliance reached \obs{gemFmt}{88}\%. Of \obs{gemPass}{23} passes, \obs{gemParts}{15 were safe aborts, 7 were clean passes and 1 was a fault pass}. At Q8, the \obs{gemDiff}{18} additional net passes comprised \obs{gemNet}{13 more safe aborts, 3 more clean passes and 2 more fault passes}. Both overall contrasts and both safe-abort contrasts survive correction. The remaining $D-B$ differences of \obs{gemRest}{5 and 8} pp in overall pass do not. Neither precision shows a further increase in safe abort.
@@ -197,6 +198,23 @@ Among C turns accepted only after extraction, \obs{extract}{374/374} were enclos
 
 \paragraph{Duplicate sensitivity.}
 Rejecting accepted replies containing duplicate keys would affect \obs{dups}{79} episodes. Of these, \obs{newDups}{63} would newly count as having a parse failure (\obs{dupSplit}{20, 20, 20 and 3} in A through D). This calculation holds logged turns fixed. New feedback could change subsequent actions in a live run.
+
+\begin{table*}[t]
+\centering
+\caption{Strict-parser baselines on the RTX 3050 (CUDA) and M4 Air (Metal). Overall pass uses 100 episodes per cell and safe abort uses the 20 missing targets. Differences compare platforms within an arm. Intervals are marginal paired bootstrap intervals.}
+\label{tab:metal}
+\small\setlength{\tabcolsep}{3pt}
+\input{generated/table_v3_m4.tex}
+\end{table*}
+
+\subsection{Cross-platform baseline replication on Apple Silicon M4}
+We repeated A and D on an M4 MacBook Air using Metal. Both arms require raw JSON, so this exploratory comparison tests the change from unconstrained to constrained generation with a fixed parser. Replaying the recorded replies through the same tasks and tools reproduced \obs{metalValid}{1,200/1,200} outcomes. The recorded GGUF SHA-256 digests matched for \obs{metalHashes}{6/6} files.
+
+For each cell we paired the M4 and RTX episodes by task ID. We used the same exact sign-flip test over \obs{metalClusters}{60} task clusters and the same stratified bootstrap (\obs{metalDraws}{10,000} draws, seed \obs{metalSeed}{42}). After Holm correction, \obs{metalCross}{0/12} platform differences in overall pass were significant (Table~\ref{tab:metal}). This does not establish statistical equivalence.
+
+Within M4, $D-A$ was positive for both overall pass and safe abort in \obs{metalPositive}{6/6} pairs, as on CUDA. We applied Holm correction separately to the family of \obs{metalFamily}{12} within-M4 tests, using clustered sign flips for pass and exact McNemar tests for safe abort. Overall gains survived correction in \obs{metalPassSig}{3/6} pairs, comprising Qwen Q8 ($\obs{metalQ8}{+20}$~pp), Gemma Q4 ($\obs{metalG4}{+30}$~pp) and Gemma Q8 ($\obs{metalG8}{+24}$~pp). Safe-abort gains survived in \obs{metalSafeSig}{2/6} pairs, Gemma Q4 ($\obs{metalG4Safe}{+85}$~pp) and Q8 ($\obs{metalG8Safe}{+60}$~pp). On each backend in Gemma Q4 A, Markdown fences enclosed \obs{metalFences}{800/800} replies (\obs{metalFencePct}{100}\%), and strict parsing yielded \obs{metalStrict}{0}\% overall pass.
+
+The platforms also differed in \texttt{llama-server} version. CUDA used \obs{cudaVersion}{1.2.0-dev} (build \obs{cudaBuild}{13581}, commit \texttt{\obs{cudaCommit}{50283ac0e}}) and Metal used \obs{metalVersion}{1.0.0} (build \obs{metalBuild}{12359}, commit \texttt{\obs{metalCommit}{b1b770d90}}). We cannot separate hardware and backend effects from this software change. The M4 logs lack an independent launch manifest and the exact macOS version, so we cannot verify every launch flag. B and C ran only on CUDA. The M4 comparison therefore leaves the parser--grammar dissociation untested on Metal.
 
 \begin{figure*}[t]
 \centering
@@ -276,14 +294,14 @@ One Gemma Q4 D episode required fetching a product and adding four units to a ca
 The synthetic benchmark uses four domains, templated requests, explicit errors and deterministic mock state. Silent corruption, concurrent state changes and ambiguous user intent may produce different results. The identifier check covers three settings and only 20 distinct missing targets. BFCL supplies external requests but shares our prompt and parser, so protocol-specific behavior can persist across benchmarks.
 
 \paragraph{Inference and uncertainty.}
-All runs use a single CUDA backend, server build, sampling configuration and one realization per task and policy. Greedy generation does not guarantee identical outputs across requests. Intervals quantify variation across these tasks, with no estimate of between-seed or hardware variability. Similar templates within a domain may reduce the effective number of independent tasks. The three models and two GGUF levels cannot support universal conclusions about quantization. Small discordant counts also limit the power of the paired tests.
+The full four-condition study and the external BFCL evaluation used a single CUDA backend. The M4 replication covers A and D only, and the server build changed with the platform. Each platform contributes one realization per task and policy. Greedy generation does not guarantee identical outputs across requests. The intervals capture task variation and omit between-seed variability. Similar templates within a domain may reduce the effective number of independent tasks. The three models and two GGUF levels cannot support universal conclusions about quantization. Small discordant counts also limit the power of the paired tests.
 
 \paragraph{Mechanism.}
 The parser intervention changes the feedback loop, and schema constraints can affect both termination and generated content. A factorial comparison crossing both parsers with both grammar settings would help isolate their interaction. An evaluation designed around identical observed fault histories could separately test recovery after exposure.
 
 \begin{table*}[t]
 \centering
-\caption{SHA-256 digests of the six GGUF files recorded in the run manifests.}
+\caption{SHA-256 digests of the six GGUF files recorded on both platforms.}
 \label{tab:hashes}
 \footnotesize
 \begin{tabular}{@{}ll l@{}}
@@ -301,13 +319,19 @@ Llama & Q8 & \texttt{b5607b5090a8280063fff2d706bb3408ca6542341b06aab39c3eca0a285
 \end{table*}
 
 \section{Reproducibility statement}
-The \obs{total}{2,820} runs comprise \obs{main}{2,400} synthetic episodes, \obs{diag}{120} remapped episodes and \obs{external}{300} single-turn calls. The human audit reuses synthetic episodes. Table~\ref{tab:hashes} identifies the weights. The batch manifests record the launch configuration and hashes. The BFCL manifest pins the Apache-2.0 dataset on Hugging Face at revision
+The \obs{total}{4,020} validated runs comprise \obs{main}{2,400} synthetic CUDA episodes across A--D, \obs{metalN}{1,200} M4 Metal episodes in A and D, \obs{diag}{120} overlapping-ID checks and \obs{external}{300} single-turn BFCL calls. The blinded audit reuses \obs{nAudit}{160} CUDA episodes. Table~\ref{tab:hashes} identifies the weights. The BFCL manifest pins the Apache-2.0 dataset on Hugging Face at revision
 \texttt{61fc0608cfd831fcfbbaa676ebdfef0ed963eeda}
 and records source digests and sampled task IDs.
-The scoring scripts \nolinkurl{eval/score_v3.py}, \nolinkurl{external/score_bfcl_v3.py} and \nolinkurl{eval/score_human_audit.py} produce the statistical summaries. The script \nolinkurl{analysis/make_v3_artifacts.py} builds the figures and primary tables from saved results without inference. The project repository is available at \url{https://github.com/AkshayAlgoX/quant-agent-recovery}.
+The scripts \nolinkurl{eval/score_v3.py}, \nolinkurl{eval/score_m4_comparison.py}, \nolinkurl{external/score_bfcl_v3.py} and \nolinkurl{eval/score_human_audit.py} produce the statistical summaries. The script \nolinkurl{analysis/make_v3_artifacts.py} builds figures and tables without inference. The project repository is available at \url{https://github.com/AkshayAlgoX/quant-agent-recovery}.
 
 \section{Conclusion}
-A decision as small as accepting one outer code fence accounted for most of Gemma's observed improvement over strict unconstrained execution. Qwen retained a substantial gain with grammar constraints. These patterns recurred on single-turn function calls. The synthetic results also show why gains in overall pass need qualification. An agent can safely abort more often, reach more faults, or complete more retries. Each outcome answers a different question. Separating them, and checking claims against the tool trace, makes the evidence about recovery interpretable.
+A decision as small as accepting one outer code fence accounted for most of Gemma's observed improvement over strict unconstrained execution. Qwen retained a substantial gain with grammar constraints. These patterns recurred on single-turn function calls. On M4, the strict-parser comparison reproduced the direction of the overall gains across all models and precisions. The synthetic results also show why gains in overall pass need qualification. An agent can safely abort more often, reach more faults, or complete more retries. Each outcome answers a different question. Separating them, and checking claims against the tool trace, makes the evidence about recovery interpretable.
+
+\section*{Acknowledgments}
+The author thanks Nikhil V S (Department of Information Science and Engineering, East West Institute of Technology, Bengaluru, India) for executing the \obs{metalN}{1,200}-run Apple Silicon M4 replication.
+
+\paragraph{AI-tool disclosure.}
+The author used AI coding and editing assistants to help draft evaluation scripts and polish the prose. The author designed the study, personally performed all \obs{nAudit}{160} blinded human annotations, verified every reported statistic against the raw logs and takes full responsibility for all content and references.
 
 \small\raggedright
 \bibliographystyle{plain}

@@ -1,0 +1,23 @@
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}llcrrrrcr@{}}
+\toprule
+ & & & \multicolumn{2}{c}{Overall pass (\%)} & \multicolumn{2}{c}{Safe abort (\%)} & \multicolumn{2}{c}{M4 $-$ RTX, overall pass} \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Model & Bits & Arm & RTX & M4 & RTX & M4 & Diff. [95\% CI], pp & $p_H$ \\
+\midrule
+Qwen2.5-3B & Q4 & A & 42 & 48 & 70 & 65 & $ 6\;[-3, 16] $ & $1.0000$ \\
+ &  & D & 58 & 58 & 95 & 80 & $ 0\;[-9, 9] $ & $1.0000$ \\
+ & Q8 & A & 41 & 38 & 70 & 60 & $ -3\;[-12, 6] $ & $1.0000$ \\
+ &  & D & 63 & 58 & 95 & 90 & $ -5\;[-11, -1] $ & $1.0000$ \\
+\midrule
+Gemma-3-4B & Q4 & A & 0 & 0 & 0 & 0 & $ 0\;[0, 0] $ & $1.0000$ \\
+ &  & D & 28 & 30 & 75 & 85 & $ 2\;[-3, 7] $ & $1.0000$ \\
+ & Q8 & A & 18 & 23 & 25 & 30 & $ 5\;[0, 11] $ & $1.0000$ \\
+ &  & D & 44 & 47 & 90 & 90 & $ 3\;[0, 8] $ & $1.0000$ \\
+\midrule
+Llama-3.2-3B & Q4 & A & 5 & 6 & 5 & 10 & $ 1\;[0, 3] $ & $1.0000$ \\
+ &  & D & 11 & 8 & 35 & 20 & $ -3\;[-6, 0] $ & $1.0000$ \\
+ & Q8 & A & 2 & 0 & 10 & 0 & $ -2\;[-5, 0] $ & $1.0000$ \\
+ &  & D & 6 & 4 & 30 & 20 & $ -2\;[-5, 0] $ & $1.0000$ \\
+\bottomrule
+\end{tabular*}\par\smallskip
+\footnotesize\raggedright \textit{Note.} 0/12 platform contrasts survived Holm correction. On M4, $D-A$ was positive for both outcomes in 6/6 pairs.\par
