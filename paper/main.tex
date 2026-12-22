@@ -4,7 +4,7 @@
 \usepackage{lmodern,amsmath,amssymb,booktabs,graphicx,xcolor,tikz}
 \usetikzlibrary{arrows.meta}
 \usepackage{hyperref}
-\hypersetup{hidelinks}
+\hypersetup{hidelinks,pdfauthor={Akshaya R and Nikhil V S}}
 \urlstyle{same}
 \setlength{\emergencystretch}{1.4em}
 \setlength{\parindent}{1em}
@@ -18,8 +18,14 @@
 \title{\textbf{Format Compliance or Fault Recovery? Disentangling Quantization, Constrained Decoding, and Parser Effects in Small Language Model Agents}}
 \author{Akshaya R\\
 \small Department of Computer Science and Engineering,\\
-\small BGS College of Engineering and Technology, Bengaluru, India\\
-\small\texttt{rakshay5764@gmail.com}}
+\small BGS College of Engineering and Technology,\\
+\small Bengaluru, India\\
+\small\texttt{rakshay5764@gmail.com}
+\and
+Nikhil V S\\
+\small Department of Information Science and Engineering,\\
+\small East West Institute of Technology,\\
+\small Bengaluru, India}
 \date{}
 
 \begin{document}
@@ -327,11 +333,15 @@ The scripts \nolinkurl{eval/score_v3.py}, \nolinkurl{eval/score_m4_comparison.py
 \section{Conclusion}
 A decision as small as accepting one outer code fence accounted for most of Gemma's observed improvement over strict unconstrained execution. Qwen retained a substantial gain with grammar constraints. These patterns recurred on single-turn function calls. On M4, the strict-parser comparison reproduced the direction of the overall gains across all models and precisions. The synthetic results also show why gains in overall pass need qualification. An agent can safely abort more often, reach more faults, or complete more retries. Each outcome answers a different question. Separating them, and checking claims against the tool trace, makes the evidence about recovery interpretable.
 
-\section*{Acknowledgments}
-The author thanks Nikhil V S (Department of Information Science and Engineering, East West Institute of Technology, Bengaluru, India) for executing the \obs{metalN}{1,200}-run Apple Silicon M4 replication.
+\subsection*{Author contributions and disclosure}
+\begingroup
+\small
+\paragraph{Author contributions.}
+Akshaya R designed the study, implemented the evaluation harness, executed the 2,820 CUDA runs, personally performed all \obs{nAudit}{160} blinded human annotations, analyzed the results and wrote the manuscript. Nikhil V S executed the \obs{metalN}{1,200}-run Apple Silicon M4 replication.
 
 \paragraph{AI-tool disclosure.}
-The author used AI coding and editing assistants to help draft evaluation scripts and polish the prose. The author designed the study, personally performed all \obs{nAudit}{160} blinded human annotations, verified every reported statistic against the raw logs and takes full responsibility for all content and references.
+AI coding and editing assistants were used to help draft evaluation scripts and polish the prose. The authors verified every reported statistic against the raw logs and take full responsibility for all content and references.
+\endgroup
 
 \small\raggedright
 \bibliographystyle{plain}

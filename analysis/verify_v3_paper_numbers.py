@@ -338,8 +338,12 @@ def manuscript(tex, values):
     source = tex + "\n" + "\n".join((OUT / k).read_text() for k in assets if k.endswith(".tex"))
     check(r"\usepackage{hyperref}" in tex and r"\hypersetup{" in tex and
           not re.search(r"\\usepackage\s*\[[^]]*\]\s*\{hyperref\}", tex), "hyperref options")
+    # The former total is valid only as the CUDA subtotal in the author credits.
+    cuda_count = int(values["total"].replace(",", "")) - int(values["metalN"].replace(",", ""))
+    credit = f"executed the {cuda_count:,} CUDA runs"
+    check(credit in tex, "CUDA subtotal in author contributions")
     for pattern in [r"\[\?+\]|\?\?", r"\.\.[/\\]", r"\bv2\b|_v2|2,?820|all runs use a single CUDA"]:
-        check(not re.search(pattern, source, re.I), f"Unexpected manuscript text: {pattern}")
+        check(not re.search(pattern, source.replace(credit, "", 1), re.I), f"Unexpected manuscript text: {pattern}")
     for name, data in assets.items():
         check((OUT / name).read_bytes() == data, f"Stale generated file: {name}")
     print(f"Sources: {len(keys)} citations, {len(refs)} resolved labels, {len(assets)} regenerated assets matched")

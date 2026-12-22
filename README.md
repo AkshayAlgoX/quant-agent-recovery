@@ -1,8 +1,9 @@
 # Format Compliance or Fault Recovery? Disentangling Quantization, Constrained Decoding, and Parser Effects in Small Language Model Agents
 
-**Akshaya R**
-
-Department of Computer Science and Engineering, BGS College of Engineering and Technology, Bengaluru, India
+| Authors | Affiliation |
+| --- | --- |
+| **Akshaya R** | Department of Computer Science and Engineering, BGS College of Engineering and Technology, Bengaluru, India |
+| **Nikhil V S** | Department of Information Science and Engineering, East West Institute of Technology, Bengaluru, India |
 
 [Read the nine-page paper](paper_v3_preview.pdf) · [Download the standalone LaTeX source](paper_v3_upload.zip) · [View the manuscript](paper/main.tex)
 
@@ -81,6 +82,6 @@ To rebuild the ZIP from the repository root with pdfLaTeX and BibTeX on your PAT
 - **External tasks.** The [BFCL manifest](external/bfcl_manifest.json) pins [gorilla-llm/Berkeley-Function-Calling-Leaderboard at revision `61fc0608cfd831fcfbbaa676ebdfef0ed963eeda`](https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/tree/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda) under [Apache-2.0](external/BFCL_LICENSE.txt). The [subset](external/bfcl_subset_50.jsonl) pairs 50 of 400 `BFCL_v3_simple.json` tasks with reference answers using seed 42. This local adaptation uses deterministic argument matching and is outside the official leaderboard.
 - **Inference settings.** The CUDA configuration and shared runner defaults use temperature zero, seed 42, thinking disabled and a limit of 1,024 tokens per turn. Synthetic episodes allow eight steps and three retries. The M4 logs support outcome replay but cannot independently confirm every launch flag.
 
-## Acknowledgments
+## Author contributions
 
-The author thanks Nikhil V S (Department of Information Science and Engineering, East West Institute of Technology, Bengaluru, India) for executing the 1,200-run Apple Silicon M4 replication.
+Akshaya R designed the study, implemented the evaluation harness, executed the 2,820 CUDA runs, personally performed all 160 blinded human annotations, analyzed the results and wrote the manuscript. Nikhil V S executed the 1,200-run Apple Silicon M4 replication.
