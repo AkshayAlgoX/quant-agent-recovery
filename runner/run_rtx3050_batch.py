@@ -162,7 +162,7 @@ def wait_for_health(
     timeout_s: float = HEALTH_TIMEOUT_S,
     poll_interval_s: float = HEALTH_POLL_INTERVAL_S,
 ) -> None:
-    health_url = f"http://localhost:{port}/health"
+    health_url = f"http://127.0.0.1:{port}/health"
     deadline = time.monotonic() + timeout_s
     last_error: str | None = None
     while time.monotonic() < deadline:
@@ -250,7 +250,7 @@ def run_batch(
 ) -> None:
     resolved_output_dir = output_dir if output_dir is not None else (REPO_ROOT / DEFAULT_OUTPUT_DIR)
     resolved_tasks_file = tasks_file if tasks_file is not None else DEFAULT_TASKS_JSONL
-    base_url = f"http://localhost:{port}/v1/chat/completions"
+    base_url = f"http://127.0.0.1:{port}/v1/chat/completions"
 
     # Group jobs by (model, quant) preserving order so each GGUF loads once.
     grouped: dict[tuple[ModelSpec, str], list[RunJob]] = {}

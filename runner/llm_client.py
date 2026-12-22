@@ -11,7 +11,7 @@ from typing import Any
 import urllib.error
 import urllib.request
 
-DEFAULT_CHAT_COMPLETIONS_URL = "http://localhost:8080/v1/chat/completions"
+DEFAULT_CHAT_COMPLETIONS_URL = "http://127.0.0.1:8080/v1/chat/completions"
 DEFAULT_TEMPERATURE = 0
 DEFAULT_SEED = 42
 DEFAULT_CHAT_TEMPLATE_KWARGS: dict[str, Any] = {"enable_thinking": False}
